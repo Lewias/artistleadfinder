@@ -814,6 +814,7 @@ export interface AssistantItem {
 }
 /** A message submitted from the current chat. */
 export interface AssistantChatSend {
+  attachments?: string[];
   id: number;
   handle: string;
   contact_name: string;

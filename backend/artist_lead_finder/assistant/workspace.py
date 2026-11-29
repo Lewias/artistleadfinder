@@ -14,7 +14,7 @@ from itertools import islice
 from pathlib import Path
 
 from ..errors import UserError
-from .beats import scan_beats
+from .beats import AUDIO, scan_beats
 from .images import FORMATS, MAX_IMAGE_BYTES, image_block
 
 READABLE = {
@@ -188,6 +188,12 @@ class TaskWorkspace:
     def beats(self, *, cancelled, **filters) -> dict:
         result = scan_beats(self._path("."), cancelled=cancelled, **filters)
         return {"folder": self.root.name or self.root.anchor, **result}
+
+    def audio_attachment(self, path: str) -> Path:
+        file = self._path(path)
+        if file.suffix.lower() not in AUDIO or not file.is_file():
+            raise UserError("Аудиофайл в выбранной папке не найден.")
+        return file
 
     def image(self, path: str) -> dict:
         file = self._path(path)

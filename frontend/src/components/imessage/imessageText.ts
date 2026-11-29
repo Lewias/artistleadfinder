@@ -122,6 +122,7 @@ export const ATTACHMENT_EXTENSIONS = [
   'mov',
   'm4a',
   'mp3',
+  'wav',
   'pdf',
 ];
 

@@ -231,7 +231,7 @@ export function IMessageCampaigns() {
   };
   // «Рассылка через телефон»: the bridge starts by itself, then the campaign, then the
   // window with the launch QR. Nothing is opened on the phone from here.
-  const start = async (test?: string) => {
+  const openPhoneWindow = async (test?: string) => {
     setDialog('phone');
     setStage('starting');
     setError('');
@@ -239,6 +239,7 @@ export function IMessageCampaigns() {
       const bridged = await call('imessage.bridge_start', {});
       if (!bridged) return setStage('error');
     }
+    if (active && !test) return setStage('ready');
     const next = await call('imessage.start', test ? { test_phone: test } : {});
     if (!next) return setStage('error');
     setStage('ready');
@@ -569,18 +570,13 @@ export function IMessageCampaigns() {
             </Button>
           )}
           {active ? (
-            <Button
-              onClick={() => {
-                setStage('ready');
-                setDialog('phone');
-              }}
-            >
+            <Button disabled={busy} onClick={() => void openPhoneWindow()}>
               <Smartphone size={15} /> Окно рассылки
             </Button>
           ) : (
             <Button
               disabled={busy || !recipients.length || !(chained || messages.length)}
-              onClick={() => void start()}
+              onClick={() => void openPhoneWindow()}
             >
               <Smartphone size={15} /> Рассылка через телефон
             </Button>
@@ -825,7 +821,7 @@ export function IMessageCampaigns() {
           </label>
 
           <div className="actions">
-            <Button disabled={busy || !testPhone.trim()} onClick={() => void start(testPhone.trim())}>
+            <Button disabled={busy || !testPhone.trim()} onClick={() => void openPhoneWindow(testPhone.trim())}>
               <FlaskConical size={15} /> Запустить тест
             </Button>
             <Button variant="outline" onClick={() => setDialog(null)}>

@@ -18,11 +18,13 @@ An issued job whose ACK did not come back may still have been sent, so it become
 import hashlib
 import hmac
 import logging
+import os
 import re
 import secrets
 import shutil
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -66,6 +68,7 @@ ATTACHMENT_TYPES = {
     ".mov": "video/quicktime",
     ".m4a": "audio/mp4",
     ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
     ".pdf": "application/pdf",
 }
 # v2: the text, the attachments and a confirmation sheet fit well within this.
@@ -525,47 +528,87 @@ class IMessageService:
             if session.get(IMessageAttachment, file_id) is None:
                 raise UserError("Вложение не найдено. Добавьте файл снова.")
 
-    def attachment_add(self, params: dict) -> dict:
-        """Copies a file into the app folder. With `target: "file"` it is only stored and
-        returned, for a template or a chain message; otherwise it joins the list."""
-        detached = params.get("target") == "file"
-        source = Path(str(params.get("path") or ""))
+    @contextmanager
+    def _attachment_transaction(self):
+        """Commit the rows that own a copied file, or clean up the copy on rollback."""
+        with self.lock:
+            copies: list[Path] = []
+            try:
+                with self.sessions.begin() as session:
+                    yield session, copies
+            except BaseException:
+                for path in copies:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        log.warning("imessage_attachment_cleanup_failed")
+                raise
+
+    def _copy_attachment(
+        self,
+        session,
+        source: Path,
+        copies: list[Path],
+        *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> IMessageAttachment:
         mime = ATTACHMENT_TYPES.get(source.suffix.lower())
         if mime is None:
             raise UserError(
                 "Поддерживаются фото, видео, аудио и PDF: " + ", ".join(ATTACHMENT_TYPES)
             )
-        if not source.is_file():
-            raise UserError("Файл не найден.")
-        size = source.stat().st_size
-        if size == 0 or size > MAX_ATTACHMENT_BYTES:
-            raise UserError(f"Размер файла — до {MAX_ATTACHMENT_BYTES // (1024 * 1024)} МБ.")
-        with self.lock:
-            with self.sessions() as session:
-                if not detached and len(self._row(session).attachment_ids) >= MAX_ATTACHMENTS:
-                    raise UserError(f"Не больше {MAX_ATTACHMENTS} вложений.")
-            file_id = secrets.token_hex(16)
-            self.files.mkdir(parents=True, exist_ok=True)
-            digest = hashlib.sha256()
-            target = self.files / file_id
-            with source.open("rb") as reader, target.open("wb") as writer:
-                while chunk := reader.read(1024 * 1024):
-                    digest.update(chunk)
-                    writer.write(chunk)
-            with self.sessions.begin() as session:
-                attachment = IMessageAttachment(
-                    id=file_id,
-                    filename=source.name[:200],
-                    mime=mime,
-                    size=size,
-                    sha256=digest.hexdigest(),
-                    created_at=self.clock(),
-                )
-                session.add(attachment)
-                if detached:
-                    return {"attachment": self._attachment_dict(attachment)}
-                row = self._row(session)
-                row.attachment_ids = [*row.attachment_ids, file_id]
+        file_id = secrets.token_hex(16)
+        target = self.files / file_id
+        digest, copied = hashlib.sha256(), 0
+        limit = f"Размер файла — до {MAX_ATTACHMENT_BYTES // (1024 * 1024)} МБ."
+        try:
+            if not source.is_file():
+                raise UserError("Файл не найден.")
+            with source.open("rb") as reader:
+                initial = os.fstat(reader.fileno())
+                if not 0 < initial.st_size <= MAX_ATTACHMENT_BYTES:
+                    raise UserError(limit)
+                self.files.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as writer:
+                    copies.append(target)
+                    while chunk := reader.read(1024 * 1024):
+                        if cancelled and cancelled():
+                            raise UserError("Задача остановлена. Вложения не добавлены в очередь.")
+                        copied += len(chunk)
+                        if copied > MAX_ATTACHMENT_BYTES:
+                            raise UserError(limit)
+                        digest.update(chunk)
+                        writer.write(chunk)
+                if (
+                    copied != initial.st_size
+                    or os.fstat(reader.fileno()).st_mtime_ns != initial.st_mtime_ns
+                ):
+                    raise UserError("Файл изменился во время копирования. Выберите его снова.")
+        except OSError as error:
+            raise UserError(f"Не удалось скопировать вложение «{source.name}».") from error
+        attachment = IMessageAttachment(
+            id=file_id,
+            filename=source.name[:200],
+            mime=mime,
+            size=copied,
+            sha256=digest.hexdigest(),
+            created_at=self.clock(),
+        )
+        session.add(attachment)
+        return attachment
+
+    def attachment_add(self, params: dict) -> dict:
+        """Store a file for a template, chain message or the current recipient list."""
+        detached = params.get("target") == "file"
+        source = Path(str(params.get("path") or ""))
+        with self._attachment_transaction() as (session, copies):
+            row = self._row(session) if not detached else None
+            if row is not None and len(row.attachment_ids) >= MAX_ATTACHMENTS:
+                raise UserError(f"Не больше {MAX_ATTACHMENTS} вложений.")
+            attachment = self._copy_attachment(session, source, copies)
+            if detached:
+                return {"attachment": self._attachment_dict(attachment)}
+            row.attachment_ids = [*row.attachment_ids, attachment.id]
         return self.state()
 
     def attachment_remove(self, params: dict) -> dict:
@@ -804,8 +847,17 @@ class IMessageService:
             log.info("imessage_campaign_started", extra={"campaign_id": campaign.id})
         return {**self.state(), "skipped": skipped}
 
-    def send_drafts(self, drafts: list[AssistantDraft], origin: str) -> int:
+    def send_drafts(
+        self,
+        drafts: list[AssistantDraft],
+        origin: str,
+        *,
+        files: tuple[Path, ...] = (),
+        cancelled: Callable[[], bool] | None = None,
+    ) -> int:
         """Create a phone campaign and mark its drafts queued in the same transaction."""
+        if len(files) > MAX_ATTACHMENTS:
+            raise UserError(f"Не больше {MAX_ATTACHMENTS} вложений.")
         recipients = []
         for draft in drafts:
             phone = normalize_recipient(draft.handle)
@@ -815,19 +867,25 @@ class IMessageService:
             recipients.append((phone, text))
         if not recipients:
             raise UserError("Нечего отправлять.")
-        with self.lock, self.sessions.begin() as session:
+        with self._attachment_transaction() as (session, copies):
             self._sweep(session)
             if self._active(session) is not None:
                 raise UserError(
                     "Сейчас идёт другая рассылка iMessage. Дождитесь её конца или остановите её."
                 )
             row = self._row(session)
+            attachment_ids = [
+                self._copy_attachment(session, path, copies, cancelled=cancelled).id
+                for path in files
+            ]
+            if cancelled and cancelled():
+                raise UserError("Задача остановлена. Сообщение не добавлено в очередь.")
             campaign = IMessageCampaign(
                 protocol=row.protocol,
                 status="running",
                 is_test=False,
                 message=recipients[0][1],
-                attachment_ids=[],
+                attachment_ids=attachment_ids,
                 steps=[],
                 delay_seconds=row.delay_seconds,
                 total=len(recipients),

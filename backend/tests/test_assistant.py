@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from test_imessage import get, get_json
 
 from artist_lead_finder.assistant.messages_db import (
     NOT_MAC,
@@ -332,6 +333,86 @@ def test_explicit_send_goes_through_the_iphone_queue_once(app):
         [job] = session.query(IMessageJob).all()
     assert job.phone == JAY and job.message == "Созвонимся завтра?"
     assert job.campaign_id == sent["campaign_id"]
+
+
+@pytest.mark.parametrize("protocol", ["legacy", "v2"])
+def test_agent_finds_and_queues_the_actual_beat_for_the_iphone(app, protocol):
+    service, _, root = app
+    folder = root / "Beats"
+    (folder / "Trap").mkdir(parents=True)
+    beat = folder / "Trap" / "Night.wav"
+    audio = b"RIFF test beat attachment"
+    beat.write_bytes(audio)
+    bridge = service.imessage
+    bridge.workspace_update({"protocol": protocol})
+    bridge.bridge_start({"ip": "127.0.0.1", "port": 0, "loopback": True})
+    separate = root / "other.mp3"
+    separate.write_bytes(b"existing manual attachment")
+    bridge.attachment_add({"path": str(separate)})
+    helper, model = assistant(
+        app,
+        [
+            reply(tool("beat_catalog", query="night")),
+            reply(
+                tool(
+                    "send_imessage", handle=JAY, text="", reason="просит отправить бит",
+                    attachments=["Trap/Night.wav", "Trap/Night.wav"],
+                )
+            ),
+            reply(text("Night.wav в очереди iPhone."), stop="end_turn"),
+        ],
+    )
+    # An available Mac transport must still use the file-capable bridge for this message.
+    helper.mac_send.transport.enabled = True
+    helper.task_workspace({"path": str(folder)})
+    state = run(helper, "Найди бит Night и отправь его Jay в iMessage")
+    [card] = state["chat_sends"]
+    assert card["attachments"] == ["Night.wav"] and card["text"] == "🎵"
+    assert card["campaign_id"] is not None and state["sends"] == []
+    effect = json.loads(model.authorization_requests[0]["messages"][0]["content"][0]["text"])
+    assert effect["proposed_effect"]["input"]["attachments"] == ["Trap/Night.wav"]
+
+    # The queued file is a private copy and stays available if the beat is moved.
+    beat.unlink()
+    endpoint = "/task" if protocol == "legacy" else "/v2/next"
+    status, job = get_json(bridge._url(endpoint))
+    assert status == 200
+    assert (job["contacts"][0]["phone"] if protocol == "legacy" else job["recipient"]) == JAY
+    [file] = job["attachments"]
+    status, headers, data = get(file["downloadUrl"])
+    assert status == 200 and headers["Content-Type"] == "audio/wav" and data == audio
+    assert "Night.wav" in headers["Content-Disposition"]
+    manual = bridge.state()["workspace"]["attachments"]
+    assert [item["filename"] for item in manual] == ["other.mp3"]
+    if protocol == "v2":
+        assert get_json(job["textAckUrl"])[0] == 200
+        assert get_json(job["ackUrl"])[0] == 200
+
+
+def test_agent_cannot_attach_files_outside_the_shared_folder_or_without_authorization(app):
+    service, _, root = app
+    folder = root / "Beats"
+    folder.mkdir()
+    (folder / "Night.mp3").write_bytes(b"private audio")
+    (root / "outside.mp3").write_bytes(b"outside the chosen folder")
+    helper, model = assistant(
+        app,
+        [
+            reply(
+                tool(
+                    "send_imessage", handle=JAY, text="", reason="", attachments=["../outside.mp3"]
+                ),
+                tool("send_imessage", handle=JAY, text="", reason="", attachments=["Night.mp3"]),
+            ),
+            reply(text("Отправка не запущена."), stop="end_turn"),
+        ],
+        authorize=lambda _effect: False,
+    )
+    helper.task_workspace({"path": str(folder)})
+    state = run(helper, "Что можно отправить Jay?")
+    assert state["chat_sends"] == [] and len(model.authorization_requests) == 1
+    assert not service.imessage.state()["active"]
+    assert not service.imessage.files.exists()
 
 
 def test_the_conversation_goes_on_and_a_new_chat_starts_clean(app):

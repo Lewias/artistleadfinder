@@ -1037,7 +1037,7 @@ class AgentTasks:
                     result = self.desktop.action(params, authorize, self.stopping.is_set)
                 return tool_reply(block, result)
             if self._app_tool_available(name):
-                return self._tool_result(block, authorize=authorize)
+                return self._tool_result(block, authorize=authorize, workspace=task.workspace)
             if name in WEB_TOOLS:
                 if private:
                     raise UserError("Веб-запросы доступны до чтения локальных данных в задаче.")

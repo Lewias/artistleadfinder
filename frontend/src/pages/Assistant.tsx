@@ -76,6 +76,9 @@ function ChatSendCard({ message, send }: { message: AssistantChatSend; send?: As
         <span className={`send-state ${state.tone}`}>{state.label}</span>
       </header>
       <div className="assistant-send-text">{message.text}</div>
+      {message.attachments?.map((name, index) => (
+        <div key={index} className="helper assistant-send-text">{name}</div>
+      ))}
       {send?.note && send.state !== 'sent' && send.state !== 'delivered' && (
         <small className={send.state === 'failed' ? 'board-warning' : 'helper'}>{send.note}</small>
       )}

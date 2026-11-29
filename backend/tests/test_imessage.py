@@ -21,6 +21,7 @@ from artist_lead_finder.imessage.chain import parts_from, plan, summary
 from artist_lead_finder.imessage.network import deep_link, is_lan_address, is_local_client
 from artist_lead_finder.imessage.phones import normalize_phone, normalize_recipient
 from artist_lead_finder.models import (
+    AssistantDraft,
     IMessageAttachment,
     IMessageEvent,
     IMessageJob,
@@ -247,6 +248,22 @@ def test_attachments_are_served_by_id_only(bridge):
     service.attachment_remove({"id": attachment["id"]})
     assert get(service._url(f"/attachment/{attachment['id']}"))[0] == 404
     assert not (tmp_path / "imessage-attachments" / attachment["id"]).exists()
+
+
+def test_draft_attachment_copies_roll_back_if_one_file_is_unavailable(bridge):
+    service, sessions, _, root = bridge
+    valid = root / "first.mp3"
+    valid.write_bytes(b"first beat")
+    missing = root / "missing.mp3"
+    draft = AssistantDraft(handle=PHONES[0], text="Beat", model="test")
+    with pytest.raises(ValueError, match="Файл не найден"):
+        service.send_drafts([draft], "тест", files=(valid, missing))
+    assert list(service.files.iterdir()) == []
+    assert not service.state()["active"]
+    with sessions() as session:
+        assert session.scalars(select(IMessageAttachment)).all() == []
+        assert session.scalars(select(IMessageJob)).all() == []
+    assert service.send_drafts([draft], "тест", files=(valid,)) > 0
 
 
 def test_attachment_types_and_size_are_limited(bridge, monkeypatch):
