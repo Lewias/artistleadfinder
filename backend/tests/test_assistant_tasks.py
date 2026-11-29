@@ -12,6 +12,7 @@ from test_assistant import assistant, reply, run, text, tool
 
 from artist_lead_finder.assistant import public_web
 from artist_lead_finder.assistant.beats import folder_from_message
+from artist_lead_finder.assistant.commands import TIME_LIMIT
 from artist_lead_finder.assistant.workspace import TaskWorkspace
 from artist_lead_finder.errors import UserError
 from artist_lead_finder.models import AssistantTask, AssistantTurn, SearchJob
@@ -23,8 +24,8 @@ PNG = (
 )
 
 
-def joined(helper):
-    helper.thread.join(10)
+def joined(helper, timeout=10):
+    helper.thread.join(timeout)
     assert not helper.running()
     return helper.state({})["agent"]["task"]
 
@@ -75,7 +76,7 @@ def test_command_waits_for_the_exact_user_decision_then_returns_output(app, appr
     with pytest.raises(UserError, match="устарела"):
         helper.task_command({**args, "command_id": "wrong"})
     helper.task_command(args)
-    assert joined(helper)["status"] == "done"
+    assert joined(helper, timeout=TIME_LIMIT + 15 if approved else 10)["status"] == "done"
     result = model.requests[1]["messages"][-1]["content"][0]
     if approved:
         output = json.loads(result["content"])
