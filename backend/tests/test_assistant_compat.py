@@ -118,6 +118,51 @@ def test_haiku_runs_the_tool_loop_through_chat_completions(app):
     assert "Jay" in result["content"]
 
 
+def test_follow_up_can_approve_the_previous_proposal_through_an_isolated_call(app):
+    api = FakeApi(
+        [
+            answer("Добавить Джэю заметку «созвон завтра»?"),
+            answer(
+                calls=[
+                    (
+                        "call_note",
+                        "crm_update",
+                        {
+                            "contact_id": 1,
+                            "note": "созвон завтра",
+                            "add_statuses": [],
+                            "remove_statuses": [],
+                            "next_action": "",
+                            "next_action_date": "",
+                        },
+                    )
+                ],
+                finish="tool_calls",
+            ),
+            answer("ALLOW"),
+            answer("Добавил заметку."),
+        ]
+    )
+    helper = helper_with(app, api)
+    helper.set_model({"provider": "compatible", "base_url": GO_URL, "key": "test-go"})
+    run(helper, "Предложи заметку для Jay про завтрашний созвон.")
+    state = run(helper, "Да, добавь её.")
+    assert state["agent"]["task"]["status"] == "done"
+    previous, request, check, result = api.requests
+    conversation_id = previous["headers"]["x-opencode-session"]
+    assert request["headers"]["x-opencode-session"] == conversation_id
+    assert check["headers"]["x-opencode-session"] != conversation_id
+    assert result["headers"]["x-opencode-session"] == conversation_id
+    assert "tools" not in check["body"]
+    _, user = check["body"]["messages"]
+    context = json.loads(user["content"])
+    assert context["current_request"] == "Да, добавь её."
+    assert context["previous_exchange"]["assistant"] == "Добавить Джэю заметку «созвон завтра»?"
+    assert context["proposed_effect"]["input"]["note"] == "созвон завтра"
+    receipt = json.loads(result["body"]["messages"][-1]["content"])
+    assert "заметка" in receipt["changed"]
+
+
 def test_provider_settings_are_checked_and_a_switch_starts_a_new_chat(app):
     helper = helper_with(app, FakeApi([]))
     assert not helper.state({})["configured"]

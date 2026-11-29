@@ -2,6 +2,7 @@
 Mac's and the real iMessage queue; Claude itself is a stand-in that plays a script."""
 
 import copy
+import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from artist_lead_finder.assistant.messages_db import (
     attributed_text,
 )
 from artist_lead_finder.assistant.service import (
+    AUTHORIZATION_SYSTEM,
     MODEL,
     AssistantService,
     cost,
@@ -151,12 +153,18 @@ def reply(*blocks, stop="tool_use", tokens=(1000, 200)):
 
 
 class FakeClaude:
-    def __init__(self, script):
+    def __init__(self, script, authorize=lambda _effect: True):
         self.script = list(script)
         self.requests: list[dict] = []
+        self.authorization_requests: list[dict] = []
+        self.authorize = authorize
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **request):
+        if request["system"] == AUTHORIZATION_SYSTEM:
+            self.authorization_requests.append(copy.deepcopy(request))
+            effect = json.loads(request["messages"][0]["content"][0]["text"])
+            return reply(text("ALLOW" if self.authorize(effect) else "DENY"), stop="end_turn")
         self.requests.append(copy.deepcopy(request))
         return self.script.pop(0)
 
@@ -181,9 +189,11 @@ def app(tmp_path):
     engine.dispose()
 
 
-def assistant(app, script) -> tuple[AssistantService, FakeClaude]:
+def assistant(
+    app, script, *, authorize=lambda _effect: True
+) -> tuple[AssistantService, FakeClaude]:
     service, sessions, tmp_path = app
-    claude = FakeClaude(script)
+    claude = FakeClaude(script, authorize)
     helper = AssistantService(
         sessions,
         tmp_path / "data",
@@ -231,9 +241,7 @@ def test_haiku_handles_a_hard_reply_using_sales_skills(app):
     assert {request["model"] for request in claude.requests} == {MODEL}
     first = claude.requests[0]
     assert "Джордана Белфорта" in first["system"]
-    assert not {"ask_stronger_model", "draft_imessage", "send_imessage"} & {
-        item["name"] for item in first["tools"]
-    }
+    assert not {"ask_stronger_model", "draft_imessage"} & {item["name"] for item in first["tools"]}
     assert first["cache_control"] == {"type": "ephemeral"}
     assert first["output_config"] == {"effort": "medium"}
     assert first["messages"][0]["content"][0]["text"].startswith("[Сегодня 2026-10-10]\n")
@@ -344,7 +352,7 @@ def test_the_conversation_goes_on_and_a_new_chat_starts_clean(app):
     assert [item["text"] for item in state["items"]] == ["начнём заново", "Новый разговор."]
 
 
-def test_reopening_chat_drops_retired_tools_and_their_results_from_model_history(app):
+def test_reopening_chat_omits_all_legacy_tool_results_from_model_history(app):
     helper, claude = assistant(app, [reply(text("Продолжаем."), stop="end_turn")])
     conversation = helper.conversation()
     helper._save_turn(conversation, "user", [{"type": "text", "text": "Сколько стоит бит?"}])
@@ -376,9 +384,9 @@ def test_reopening_chat_drops_retired_tools_and_their_results_from_model_history
     state = run(helper, "а что входит")
     assert not state["error"]
     [request] = claude.requests
-    call, result = request["messages"][1:3]
-    assert [block["id"] for block in call["content"]] == ["offers"]
-    assert [block["tool_use_id"] for block in result["content"]] == ["offers"]
+    assert len(request["messages"]) == 3
+    assert "recent_chat" in request["messages"][1]["content"][0]["text"]
+    assert "Lease is $100" not in str(request["messages"])
     kinds = [item["kind"] for item in state["items"]]
     assert kinds == ["user", "tool", "assistant", "user", "assistant"]
     assert state["models"] == {"main": "Haiku 5.5"}
@@ -393,7 +401,8 @@ def test_model_request_errors_are_plain(app):
 
     helper.client_factory = lambda key: Broken([])
     state = run(helper, "ещё раз")
-    assert state["error"] == "failed: ConnectionError" and not state["running"]
+    assert state["agent"]["task"]["status"] == "failed"
+    assert state["agent"]["task"]["error"] == "failed: ConnectionError" and not state["running"]
 
 
 def test_the_key_is_checked_and_kept_encrypted(app):
@@ -568,12 +577,16 @@ def test_unexpected_automatic_action_failure_is_recorded_without_leaking_details
 def test_old_pending_app_actions_are_not_executed_when_upgrading(app):
     service, sessions, _ = app
     with sessions.begin() as session:
-        session.add_all([
-            AssistantAction(kind="instagram_list_add", params={"usernames": ["stale"]},
-                            summary="Old action"),
-            AssistantAction(kind="imessage_list_add", params={"handles": [JAY]},
-                            summary="Pending iMessage"),
-        ])
+        session.add_all(
+            [
+                AssistantAction(
+                    kind="instagram_list_add", params={"usernames": ["stale"]}, summary="Old action"
+                ),
+                AssistantAction(
+                    kind="imessage_list_add", params={"handles": [JAY]}, summary="Pending iMessage"
+                ),
+            ]
+        )
     helper, _ = assistant(app, [])
     assert service.workspace.state()["usernames"] == []
     assert service.imessage.state()["workspace"]["recipients"] == []

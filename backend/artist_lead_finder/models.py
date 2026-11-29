@@ -1082,6 +1082,7 @@ class AssistantTask(Base):
     workspace: Mapped[str | None]
     browser_profile: Mapped[str | None] = mapped_column(String(32))
     instagram_reply_claimed: Mapped[bool] = mapped_column(default=False)
+    outreach_campaign_id: Mapped[int | None]
     steps: Mapped[int] = mapped_column(default=0)
     checkpoint: Mapped[dict] = mapped_column(JSON, default=dict)
     private_context: Mapped[bool] = mapped_column(default=False)

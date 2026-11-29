@@ -871,6 +871,7 @@ export interface AssistantState {
       steps: number;
       error: string;
       waiting_for: number | null;
+      waiting_kind: 'search' | 'outreach' | null;
     } | null;
   };
 }

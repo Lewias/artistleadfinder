@@ -52,7 +52,7 @@ def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Sessio
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory.begin() as session:
         versions = list(session.scalars(select(SchemaMigration.version)))
-        if any(version > 35 for version in versions):
+        if any(version > 36 for version in versions):
             engine.dispose()
             raise NewerDatabaseError(
                 "База данных создана более новой версией Artist Lead Finder. Установите "
@@ -74,6 +74,7 @@ def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Sessio
         "assistant_tasks": {
             "browser_profile": "VARCHAR(32)",
             "instagram_reply_claimed": "BOOLEAN NOT NULL DEFAULT 0",
+            "outreach_campaign_id": "INTEGER",
         },
         "outreach_campaigns": {
             "message_variants": "JSON NOT NULL DEFAULT '[]'",
@@ -341,6 +342,8 @@ def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Sessio
             session.add(SchemaMigration(version=34))
         if session.get(SchemaMigration, 35) is None:
             session.add(SchemaMigration(version=35))
+        if session.get(SchemaMigration, 36) is None:
+            session.add(SchemaMigration(version=36))
     return engine, factory
 
 

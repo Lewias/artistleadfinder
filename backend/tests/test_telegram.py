@@ -152,6 +152,7 @@ def test_suggested_imessage_text_stays_in_telegram_and_crm_actions_run(server, m
             reply(text("Для Jay: yo want the pack. Создал контакт Lil Test."), stop="end_turn"),
         ]
     )
+    app.claude.authorize = lambda effect: effect["proposed_effect"]["tool"] == "propose_crm_contact"
     app.link()
     request = server.tg_ask(app.user, "предложи ответ Jay и заведи Lil Test")
     app.bridge.run_once()

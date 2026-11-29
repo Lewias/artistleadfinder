@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from ..errors import UserError
 from ..models import (
+    AssistantTask,
     CampaignRecipient,
     FollowUpSequence,
     Lead,
@@ -22,6 +23,7 @@ from ..models import (
 )
 from . import events
 from .campaigns import MAX_RECIPIENTS, UNFINISHED, CampaignService, refresh_counts, row_dict
+from .eligibility import can_send_initial_outreach
 from .renderer import MAX_MESSAGE_LENGTH, template_errors
 
 MAX_MESSAGES = 50
@@ -184,12 +186,9 @@ class WorkspaceService:
         return {"added": self.add_usernames(names)}
 
     def start(self, params: dict | None = None) -> dict:
-        now = utcnow()
         with self.sessions.begin() as session:
             row = self._row(session)
-            current = session.get(OutreachCampaign, row.campaign_id) if row.campaign_id else None
-            if current and current.status in UNFINISHED:
-                raise UserError("Рассылка уже идёт.")
+            self._check_idle(session, row)
             if not row.messages:
                 raise UserError("Добавьте хотя бы одно сообщение.")
             if not row.sender_ids:
@@ -202,52 +201,7 @@ class WorkspaceService:
             ]
             if not targets:
                 raise UserError("В списке нет аккаунтов, которым ещё не писали.")
-            leads = {
-                lead.username: lead
-                for lead in session.scalars(
-                    select(Lead).where(Lead.platform == "instagram", Lead.username.in_(targets))
-                )
-            }
-            for name in targets:
-                if name not in leads:
-                    leads[name] = Lead(
-                        platform="instagram",
-                        username=name,
-                        profile_url=f"https://www.instagram.com/{name}/",
-                    )
-                    session.add(leads[name])
-            template = session.scalar(
-                select(OutreachTemplate).where(OutreachTemplate.hidden.is_(True)).limit(1)
-            ) or OutreachTemplate(name="Первичная рассылка", hidden=True)
-            template.body, template.enabled = row.messages[0], True
-            session.add(template)
-            session.flush()
-            campaign = OutreachCampaign(
-                name=f"Первичная рассылка {datetime.now().strftime('%d.%m %H:%M')}",
-                template_id=template.id,
-                sender_strategy="single" if len(row.sender_ids) == 1 else "round_robin",
-                sender_ids=list(row.sender_ids),
-                message_variants=list(row.messages),
-                followup_sequence_id=row.followup_sequence_id,
-                created_at=now,
-            )
-            session.add(campaign)
-            session.flush()
-            for name in targets:
-                session.add(
-                    CampaignRecipient(
-                        campaign_id=campaign.id, lead_id=leads[name].id, username=name
-                    )
-                )
-            refresh_counts(session, campaign)
-            events.emit(
-                session,
-                campaign.id,
-                "campaign:created",
-                name=campaign.name,
-                total=campaign.total_recipients,
-            )
-            row.campaign_id = campaign.id
+            campaign = self._create_campaign(session, row, targets)
             campaign_id = campaign.id
         try:
             self.campaigns.start({"id": campaign_id})
@@ -257,6 +211,183 @@ class WorkspaceService:
                 session.delete(session.get(OutreachCampaign, campaign_id))
             raise
         return self.state()
+
+    @staticmethod
+    def _check_idle(session, row):
+        current = session.get(OutreachCampaign, row.campaign_id) if row.campaign_id else None
+        if current and current.status in UNFINISHED:
+            raise UserError("Рассылка уже идёт.")
+
+    def _create_campaign(self, session, row, targets, *, personalized=None):
+        leads = self._leads(session, targets)
+        for name in targets:
+            if name not in leads:
+                leads[name] = Lead(
+                    platform="instagram",
+                    username=name,
+                    profile_url=f"https://www.instagram.com/{name}/",
+                )
+                session.add(leads[name])
+        template = session.scalar(
+            select(OutreachTemplate).where(OutreachTemplate.hidden.is_(True)).limit(1)
+        )
+        if template is None:
+            body = row.messages[0] if personalized is None else next(iter(personalized.values()))
+            template = OutreachTemplate(
+                name="Первичная рассылка", hidden=True, enabled=True, body=body
+            )
+            session.add(template)
+        if personalized is None:
+            template.body, template.enabled = row.messages[0], True
+        session.flush()
+        title = "Первичная рассылка" if personalized is None else "Персональная рассылка"
+        campaign = OutreachCampaign(
+            name=f"{title} {datetime.now().strftime('%d.%m %H:%M')}",
+            template_id=template.id,
+            sender_strategy="single" if len(row.sender_ids) == 1 else "round_robin",
+            sender_ids=list(row.sender_ids),
+            message_variants=list(row.messages) if personalized is None else [],
+            followup_sequence_id=row.followup_sequence_id if personalized is None else None,
+            created_at=utcnow(),
+        )
+        session.add(campaign)
+        session.flush()
+        for name in targets:
+            session.add(
+                CampaignRecipient(campaign_id=campaign.id, lead_id=leads[name].id, username=name)
+            )
+        refresh_counts(session, campaign)
+        events.emit(
+            session,
+            campaign.id,
+            "campaign:created",
+            name=campaign.name,
+            total=campaign.total_recipients,
+        )
+        row.campaign_id = campaign.id
+        return campaign
+
+    @staticmethod
+    def _leads(session, names):
+        return {
+            lead.username: lead
+            for lead in session.scalars(
+                select(Lead).where(Lead.platform == "instagram", Lead.username.in_(names))
+            )
+        }
+
+    def personalized_candidates(self, params: dict) -> dict:
+        count = self._personalized_count(params)
+        with self.sessions.begin() as session:
+            row = self._row(session)
+            self._check_idle(session, row)
+            if not row.sender_ids:
+                raise UserError("Выберите аккаунт-отправитель в «Рассылке».")
+            candidates = self._new_recipients(session, row.usernames)
+            if len(candidates) < count:
+                raise UserError(
+                    f"В списке доступно {len(candidates)} новых получателей из {count}."
+                )
+        candidates.sort(key=lambda item: -item["score"])
+        return {
+            "requested": count,
+            "eligible": len(candidates),
+            "artists": candidates[: max(count, min(60, count * 4))],
+        }
+
+    @staticmethod
+    def _personalized_count(params):
+        count = params.get("count")
+        if type(count) is not int or not 1 <= count <= MAX_MESSAGES:
+            raise UserError(f"Укажите от 1 до {MAX_MESSAGES} получателей.")
+        return count
+
+    def _new_recipients(self, session, usernames):
+        statuses = self._statuses(session, usernames)
+        names = [name for name in usernames if name not in statuses]
+        leads = self._leads(session, names)
+        result = []
+        for name in names:
+            lead = leads.get(name)
+            if lead and (
+                lead.status == "rejected"
+                or not can_send_initial_outreach(session, lead.id, 0).allowed
+            ):
+                continue
+            result.append(
+                {
+                    "username": name,
+                    "name": lead.display_name[:100] if lead else "",
+                    "bio": lead.bio[:450] if lead else "",
+                    "genre": lead.primary_genre if lead else None,
+                    "score": lead.lead_score if lead else 0,
+                }
+            )
+        return result
+
+    def start_personalized(self, params: dict) -> dict:
+        """Queue exactly one explicitly authorized batch without rewriting the list."""
+        count = self._personalized_count(params)
+        pairs = params.get("messages")
+        if not isinstance(pairs, list) or len(pairs) != count:
+            raise UserError(f"Подготовьте отдельные сообщения ровно для {count} получателей.")
+        messages = {}
+        for pair in pairs:
+            if not isinstance(pair, dict) or not isinstance(pair.get("text"), str):
+                raise UserError("У каждого получателя должен быть текст сообщения.")
+            username = normalize_username(pair.get("username") or "")
+            if not username or username in messages:
+                raise UserError("Для каждого получателя укажите отдельный Instagram username.")
+            validated = messages_from([pair["text"]])
+            if not validated:
+                raise UserError(f"Сообщение для @{username} пустое.")
+            messages[username] = validated[0]
+        if len({" ".join(text.casefold().split()) for text in messages.values()}) != count:
+            raise UserError("Сообщения для разных получателей должны отличаться.")
+        with self.sessions.begin() as session:
+            task = session.get(AssistantTask, params.get("task_id"))
+            if task is None or task.status != "running":
+                raise UserError("Запрос ассистента больше не выполняется.")
+            if task.outreach_campaign_id is not None:
+                campaign = session.get(OutreachCampaign, task.outreach_campaign_id)
+                if campaign is None:
+                    raise UserError("Эта пачка уже была создана, её больше нет в списке кампаний.")
+                return self._personalized_result(session, campaign)
+            row = self._row(session)
+            self._check_idle(session, row)
+            self.campaigns._sender_ids(row.sender_ids)
+            names = [name for name in messages if name in row.usernames]
+            available = {item["username"] for item in self._new_recipients(session, names)}
+            if unavailable := messages.keys() - available:
+                accounts = ", ".join(f"@{name}" for name in sorted(unavailable))
+                raise UserError(f"Выберите других новых получателей. Недоступны: {accounts}.")
+            campaign = self._create_campaign(session, row, list(messages), personalized=messages)
+            self.campaigns.start_in_transaction(session, campaign, personalized=messages)
+            if campaign.queued_count != count:
+                raise UserError("Не все получатели прошли проверку. Пачка не поставлена в очередь.")
+            task.outreach_campaign_id = campaign.id
+            return self._personalized_result(session, campaign)
+
+    @staticmethod
+    def _personalized_result(session, campaign):
+        senders = session.scalars(
+            select(CampaignRecipient.sender_account_id)
+            .where(
+                CampaignRecipient.campaign_id == campaign.id,
+                CampaignRecipient.status.in_(("queued", "sending")),
+            )
+            .distinct()
+        )
+        return {
+            "id": campaign.id,
+            "status": campaign.status,
+            "total": campaign.total_recipients,
+            "queued": campaign.queued_count,
+            "sent": campaign.sent_count,
+            "failed": campaign.failed_count,
+            "skipped": campaign.skipped_count,
+            "sender_ids": list(senders),
+        }
 
     def stop(self, params: dict | None = None) -> dict:
         """Unsent messages are cancelled; the list stays for the next run."""

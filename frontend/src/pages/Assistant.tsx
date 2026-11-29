@@ -232,7 +232,9 @@ export function Assistant() {
                 </Button>
               )}
               {task?.status === 'waiting' && (
-                <span className="helper" role="status">Жду завершения поиска №{task.waiting_for}</span>
+                <span className="helper" role="status">
+                  Жду завершения {task.waiting_kind === 'outreach' ? 'рассылки' : 'поиска'} №{task.waiting_for}
+                </span>
               )}
               {task?.status === 'paused' && (
                 <Button type="button" variant="outline" onClick={() => void call('assistant.task_resume', { id: task.id })}>

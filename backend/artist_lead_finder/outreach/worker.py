@@ -32,6 +32,7 @@ from sqlalchemy import select, update
 
 from ..errors import UserError
 from ..models import (
+    AssistantTask,
     BrowserQueue,
     CampaignRecipient,
     Conversation,
@@ -402,7 +403,9 @@ class OutreachWorker:
             session,
             recipient.lead_id,
             job.campaign_id,
-            skip_previously_contacted=settings.outreach_skip_previously_contacted,
+            skip_previously_contacted=self._skip_previous(
+                session, job.campaign_id, settings.outreach_skip_previously_contacted
+            ),
         )
         if not check.allowed:
             job.status = "cancelled"
@@ -537,11 +540,19 @@ class OutreachWorker:
                 session,
                 recipient.lead_id,
                 job.campaign_id,
-                skip_previously_contacted=settings.outreach_skip_previously_contacted,
+                skip_previously_contacted=self._skip_previous(
+                    session, job.campaign_id, settings.outreach_skip_previously_contacted
+                ),
             )
             return None if check.allowed else (check.reason or "NOT_ALLOWED")
 
     # ---------- Results ----------
+
+    @staticmethod
+    def _skip_previous(session, campaign_id: int, configured: bool) -> bool:
+        return configured or session.scalar(
+            select(AssistantTask.id).where(AssistantTask.outreach_campaign_id == campaign_id)
+        ) is not None
 
     def commit(self, params: dict) -> dict:
         job_id, token, result = (

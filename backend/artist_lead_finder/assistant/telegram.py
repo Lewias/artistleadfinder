@@ -206,6 +206,11 @@ class TelegramBridge:
                 "Действия iMessage ждут кнопки «Выполнить» в приложении:\n"
                 + "\n".join(f"• {summary}" for summary in proposed)
             )
-        if state["error"]:
-            parts.append(f"⚠️ {state['error']}")
+        task = (state.get("agent") or {}).get("task") or {}
+        error = state["error"] or task.get("error")
+        if error:
+            parts.append(f"⚠️ {error}")
+        if task.get("status") == "waiting":
+            kind = "рассылки" if task.get("waiting_kind") == "outreach" else "поиска"
+            parts.append(f"Жду завершения {kind} №{task['waiting_for']}.")
         return "\n\n".join(part for part in parts if part) or "Ассистент ничего не ответил."

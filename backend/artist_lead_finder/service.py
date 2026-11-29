@@ -176,7 +176,7 @@ DEFAULTS = {
 
 def system_info(data_dir: Path, log_dir: Path) -> dict:
     return {
-        "version": "0.13.0",
+        "version": "0.13.1",
         "data_dir": str(data_dir),
         "log_dir": str(log_dir),
         "transport": "stdio",
@@ -405,6 +405,8 @@ class ApplicationService:
             "outreach.workspace_add_leads": self.workspace.add_leads,
             "outreach.workspace_start": self.workspace.start,
             "outreach.workspace_stop": self.workspace.stop,
+            "outreach.personalized_candidates_internal": self.workspace.personalized_candidates,
+            "outreach.personalized_start_internal": self.workspace.start_personalized,
             "outreach.templates": self.campaigns.templates,
             "outreach.template_save": self.campaigns.save_template,
             "outreach.template_render": self.campaigns.render_template,

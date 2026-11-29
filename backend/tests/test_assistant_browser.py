@@ -9,6 +9,7 @@ import pytest
 from test_assistant import app as assistant_app
 from test_assistant import assistant, reply, text, tool
 
+from artist_lead_finder.assistant.service import AUTHORIZATION_SYSTEM
 from artist_lead_finder.chromium_runtime import Window
 
 app = assistant_app
@@ -39,10 +40,10 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
     helper, model = assistant(
         app,
         [
-            reply(tool("use_profile_browser")),
             reply(tool("browser_profiles")),
             reply(tool("browser_open", account="Studio", url=HOME)),
         ],
+        authorize=lambda effect: effect["proposed_effect"]["tool"] == "browser_open_signed_in",
     )
     monkeypatch.setattr(
         helper,
@@ -52,14 +53,13 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
     fixed = model.messages.create
 
     def think(**request):
-        if model.script:
+        if model.script or request["system"] == AUTHORIZATION_SYSTEM:
             return fixed(**request)
         model.requests.append(request)
         tools = {spec["name"] for spec in request["tools"]}
         assert "browser_click" in tools
-        assert "web_search" not in tools and "send_imessage" not in tools
+        assert "web_search" not in tools
         results = request["messages"][-1]["content"]
-        assert "instagram_reply" not in tools
         if len(results) == 3:
             assert all(result.get("is_error") for result in results)
             return reply(text("Jay спрашивает цену."), stop="end_turn")
@@ -135,10 +135,10 @@ def test_public_chat_cannot_open_an_authenticated_profile(app, monkeypatch):
     helper, model = assistant(
         app,
         [
-            reply(tool("use_chat_tools")),
             reply(tool("browser_open", account="Studio", url=HOME)),
             reply(text("Нужна просьба работать в профиле."), stop="end_turn"),
         ],
+        authorize=lambda _effect: False,
     )
     monkeypatch.setattr(helper, "_profiles", lambda: [{"name": "Studio", "id": PROFILE}])
     helper.ask({"text": "Найди инструкцию по Instagram."})
@@ -146,7 +146,7 @@ def test_public_chat_cannot_open_an_authenticated_profile(app, monkeypatch):
     assert not helper.running()
     assert helper.state({})["agent"]["task"]["status"] == "done"
     result = model.requests[-1]["messages"][-1]["content"][0]
-    assert result.get("is_error") and "в его аккаунте" in result["content"]
+    assert result.get("is_error") and "полномочий" in result["content"]
     assert not helper.shell_requests
 
 
@@ -156,7 +156,6 @@ def test_explicit_reply_enforces_recipient_and_verbatim_text_and_only_sends_once
     helper, model = assistant(
         app,
         [
-            reply(tool("use_profile_browser")),
             reply(tool("browser_open", account="Studio", url=HOME)),
             reply(tool("instagram_read_thread", username="jay")),
             reply(tool("instagram_reply", username="other", text=message)),
@@ -193,6 +192,6 @@ def test_explicit_reply_enforces_recipient_and_verbatim_text_and_only_sends_once
     assert state["agent"]["task"]["status"] == "done"
     assert sent == [message]
     assert {"kind": "tool", "text": "Ответ отправлен @jay"} in state["items"]
-    results = [req["messages"][-1]["content"][0] for req in model.requests[4:8]]
+    results = [req["messages"][-1]["content"][0] for req in model.requests[3:7]]
     assert [bool(result.get("is_error")) for result in results] == [True, True, False, True]
     assert json.loads(results[2]["content"])["confirmed"] == "interface"

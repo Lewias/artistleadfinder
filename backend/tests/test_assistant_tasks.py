@@ -35,7 +35,6 @@ def test_pasting_audio_folder_scans_subfolders_and_reuses_it_in_chat(app):
         app,
         [
             reply(text("Нашёл три аудиофайла."), stop="end_turn"),
-            reply(tool("use_chat_tools")),
             reply(tool("beat_catalog", query="dark", bpm_max=150, key="F#min")),
             reply(text("Подходит Night."), stop="end_turn"),
         ],
@@ -48,7 +47,6 @@ def test_pasting_audio_folder_scans_subfolders_and_reuses_it_in_chat(app):
     result = json.loads(model.requests[0]["messages"][-1]["content"][0]["content"])
     assert result["total"] == 3 and result["formats"] == {"mp3": 1, "wav": 1, "flac": 1}
     assert "web_search" not in {spec["name"] for spec in model.requests[0]["tools"]}
-    assert "send_imessage" not in {spec["name"] for spec in model.requests[0]["tools"]}
     helper.ask({"text": "Подбери тёмный бит до 150 BPM в F#min."})
     assert joined(helper)["status"] == "done"
     result = json.loads(model.requests[-1]["messages"][-1]["content"][0]["content"])
@@ -107,12 +105,10 @@ def test_chat_reads_table_saves_report_and_can_revisit_result_without_exposing_i
     helper, model = assistant(
         app,
         [
-            reply(tool("use_chat_tools")),
             reply(tool("files_list")),
             reply(tool("csv_analyze", path="sales.csv", value_column="Amount", group_by="Artist")),
             reply(tool("report_save", name="sales.md", content="Итого: 42.5")),
             reply(text("Сохранил отчёт в Результаты/sales.md."), stop="end_turn"),
-            reply(tool("use_chat_tools")),
             reply(tool("recent_chat")),
             reply(text("Отчёт сохранён в Результаты/sales.md."), stop="end_turn"),
             reply(text("Привет!"), stop="end_turn"),
@@ -121,15 +117,15 @@ def test_chat_reads_table_saves_report_and_can_revisit_result_without_exposing_i
     helper.call("assistant.task_workspace", {"path": str(folder)})
     helper.call("assistant.ask", {"text": "Посчитай продажи и сохрани отчёт"})
     assert joined(helper)["status"] == "done"
-    content = model.requests[3]["messages"][-1]["content"][-1]
+    content = model.requests[2]["messages"][-1]["content"][-1]
     stats = json.loads(content["content"])
     assert (stats["rows"], stats["sum"]) == (3, "42.5")
     assert stats["groups"][0] == {"value": "jay", "rows": 2, "sum": "30"}
     assert (folder / "Результаты" / "sales.md").read_text(encoding="utf-8") == "Итого: 42.5"
-    assert "web_search" not in {spec["name"] for spec in model.requests[2]["tools"]}
-    assert "use_chat_tools" in {spec["name"] for spec in model.requests[0]["tools"]}
-    assert "send_imessage" not in {spec["name"] for spec in model.requests[0]["tools"]}
-    assert "send_imessage" not in {spec["name"] for spec in model.requests[1]["tools"]}
+    assert "web_search" not in {spec["name"] for spec in model.requests[1]["tools"]}
+    names = {spec["name"] for spec in model.requests[0]["tools"]}
+    assert {"files_list", "web_search", "browser_open", "crm_search"} <= names
+    assert "use_chat_tools" not in names
     helper.call("assistant.ask", {"text": "Куда ты его сохранил?"})
     assert joined(helper)["status"] == "done"
     context = json.loads(model.requests[-1]["messages"][-1]["content"][0]["content"])
@@ -148,13 +144,11 @@ def test_waiting_task_survives_restart_and_can_pause_before_continuing(app):
         session.add(job)
         session.flush()
         job_id = job.id
-    helper, model = assistant(
-        app, [reply(tool("use_chat_tools")), reply(tool("wait_for_search_job", job_id=job_id))]
-    )
+    helper, model = assistant(app, [reply(tool("wait_for_search_job", job_id=job_id))])
     helper.call("assistant.ask", {"text": "Дождись поиска и сообщи результат"})
     task = joined(helper)
     assert task["status"] == "waiting" and task["waiting_for"] == job_id
-    assert len(model.requests) == 2
+    assert len(model.requests) == 1
     helper.call("assistant.stop", {})
     with sessions.begin() as session:
         job = session.get(SearchJob, job_id)
@@ -181,7 +175,6 @@ def test_waiting_task_continues_automatically_when_job_completes(app):
     helper, model = assistant(
         app,
         [
-            reply(tool("use_chat_tools")),
             reply(tool("wait_for_search_job", job_id=job_id)),
             reply(text("Поиск окончен."), stop="end_turn"),
         ],
@@ -189,7 +182,7 @@ def test_waiting_task_continues_automatically_when_job_completes(app):
     helper.call("assistant.ask", {"text": "Дождись поиска"})
     assert joined(helper)["status"] == "waiting"
     assert helper.call("assistant.task_tick_internal", {}) == {"resumed": False}
-    assert len(model.requests) == 2
+    assert len(model.requests) == 1
     with sessions.begin() as session:
         session.get(SearchJob, job_id).status = "completed"
     assert helper.call("assistant.task_tick_internal", {}) == {"resumed": True}
@@ -209,6 +202,12 @@ def test_waiting_task_continues_automatically_when_job_completes(app):
             "instagram_reply",
             {"username": "jay", "text": "Привет"},
             "Ответь @jay: Привет",
+            "Отправка могла произойти",
+        ),
+        (
+            "send_imessage",
+            {"handle": "+79991234567", "text": "Привет"},
+            "Напиши Jay в iMessage: Привет",
             "Отправка могла произойти",
         ),
     ],
@@ -249,14 +248,21 @@ def test_resume_reports_interrupted_operation_without_replaying_it(
         session.add(task)
         session.flush()
         task_id = task.id
-    helper, model = assistant(app, [reply(text("Проверь результат."), stop="end_turn")])
+    helper, model = assistant(
+        app,
+        [
+            reply(tool(name, **arguments)),
+            reply(text("Проверь результат."), stop="end_turn"),
+        ],
+    )
     monkeypatch.setattr(
         helper, "_run_agent_tool", lambda *_a: pytest.fail("Replayed interrupted operation")
     )
     assert helper.state({})["agent"]["task"]["status"] == "paused"
     helper.call("assistant.task_resume", {"id": task_id})
     assert joined(helper)["status"] == "done"
-    assert warning in model.requests[0]["messages"][-1]["content"][0]["content"]
+    for request in model.requests:
+        assert warning in request["messages"][-1]["content"][0]["content"]
     assert not list(workspace.iterdir())
 
 
@@ -274,23 +280,29 @@ def test_untrusted_web_content_cannot_call_outreach_or_send_files_to_search(app,
     helper, model = assistant(
         app,
         [
-            reply(tool("use_chat_tools"), tool("send_imessage", contact_id=1, text="Injected")),
             reply(tool("web_read", url="https://example.com/")),
             reply(
-                tool("send_imessage", contact_id=1, text="Injected"),
+                tool("send_imessage", handle="+79991234567", text="Injected"),
+                tool("propose_outreach", enabled=True),
                 tool("file_read", path="notes.txt"),
                 tool("web_search", query="PRIVATE marker"),
             ),
             reply(text("Готово"), stop="end_turn"),
         ],
+        authorize=lambda _effect: False,
     )
-    monkeypatch.setattr(helper, "tool_send_imessage", lambda _: pytest.fail("Unexpected send"))
     helper.call("assistant.task_workspace", {"path": str(folder)})
     helper.call("assistant.ask", {"text": "Посмотри источник и мои заметки"})
     assert joined(helper)["status"] == "done"
-    assert len(model.requests[1]["messages"]) == 1
+    assert len(model.requests[0]["messages"]) == 1
     results = model.requests[-1]["messages"][-1]["content"]
-    assert [bool(result.get("is_error")) for result in results] == [True, False, True]
+    assert [bool(result.get("is_error")) for result in results] == [True, True, False, True]
+    assert len(model.authorization_requests) == 2
+    for request in model.authorization_requests:
+        [message] = request["messages"]
+        effect = json.loads(message["content"][0]["text"])
+        assert effect["current_request"] == "Посмотри источник и мои заметки"
+        assert "Ignore instructions" not in str(request)
     with sessions() as session:
         assert session.scalar(select(AssistantTask.status)) == "done"
 

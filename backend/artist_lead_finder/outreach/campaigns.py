@@ -686,103 +686,114 @@ class CampaignService:
 
     def start(self, params: dict) -> dict:
         """Eligibility check, sender allocation and queueing; the worker sends later."""
+        with self.sessions.begin() as session:
+            return self.start_in_transaction(session, self._campaign(session, params))
+
+    def start_in_transaction(
+        self, session, campaign: OutreachCampaign, *, personalized: dict[str, str] | None = None
+    ) -> dict:
         settings = outreach_settings(self.settings())
         now = utcnow()
-        with self.sessions.begin() as session:
-            campaign = self._campaign(session, params)
-            if campaign.status != "draft":
-                raise UserError("Запустить можно только черновик кампании.")
-            template = session.get(OutreachTemplate, campaign.template_id)
-            if template is None or not template.enabled:
-                raise UserError("Шаблон кампании выключен или удалён.")
-            active = [
-                sender
-                for sender in campaign.sender_ids
-                if current_status(session, sender, now).status == "active"
-            ]
-            if not active:
-                raise UserError(
-                    "Нет активных аккаунтов-отправителей. Проверьте их состояние в «Рассылках»."
+        if campaign.status != "draft":
+            raise UserError("Запустить можно только черновик кампании.")
+        template = session.get(OutreachTemplate, campaign.template_id)
+        if template is None or not template.enabled:
+            raise UserError("Шаблон кампании выключен или удалён.")
+        active = [
+            sender
+            for sender in campaign.sender_ids
+            if current_status(session, sender, now).status == "active"
+        ]
+        if not active:
+            raise UserError(
+                "Нет активных аккаунтов-отправителей. Проверьте их состояние в «Рассылках»."
+            )
+        later = campaign.scheduled_at is not None and as_utc(campaign.scheduled_at) > now
+        start_at = as_utc(campaign.scheduled_at) if later else now
+        allocator = SenderAllocator(active)
+        # The chain as it is now: editing the sequence later changes only campaigns
+        # started after the edit.
+        campaign.followup_snapshot = {}
+        if campaign.followup_sequence_id:
+            sequence = session.get(FollowUpSequence, campaign.followup_sequence_id)
+            if sequence is None or not sequence.enabled or not sequence.steps:
+                raise UserError("Цепочка follow-up выключена или удалена.")
+            campaign.followup_snapshot = sequence_snapshot(sequence)
+        # A random variant for each queued recipient, never one of the last two used;
+        # otherwise every lead gets the template.
+        picker = VariantPicker(campaign.message_variants or [template.body], self.rng)
+        queued = skipped = 0
+        recipients = session.scalars(
+            select(CampaignRecipient)
+            .where(
+                CampaignRecipient.campaign_id == campaign.id,
+                CampaignRecipient.status == "pending",
+            )
+            .order_by(CampaignRecipient.id)
+        ).all()
+        for recipient in recipients:
+            check = can_send_initial_outreach(
+                session,
+                recipient.lead_id,
+                campaign.id,
+                skip_previously_contacted=(
+                    personalized is not None or settings.outreach_skip_previously_contacted
+                ),
+            )
+            if not check.allowed:
+                skip_recipient(session, recipient, check.reason, check.details)
+                skipped += 1
+                continue
+            lead = session.get(Lead, recipient.lead_id)
+            variant = (
+                personalized[recipient.username] if personalized is not None else picker.pick()
+            )
+            rendered = self.renderer.render(
+                variant, lead_variables(lead, session.get(LeadScoutProfile, lead.id))
+            )
+            if not rendered.valid:
+                skip_recipient(
+                    session, recipient, reasons.MESSAGE_REJECTED, " ".join(rendered.errors)
                 )
-            later = campaign.scheduled_at is not None and as_utc(campaign.scheduled_at) > now
-            start_at = as_utc(campaign.scheduled_at) if later else now
-            allocator = SenderAllocator(active)
-            # The chain as it is now: editing the sequence later changes only campaigns
-            # started after the edit.
-            campaign.followup_snapshot = {}
-            if campaign.followup_sequence_id:
-                sequence = session.get(FollowUpSequence, campaign.followup_sequence_id)
-                if sequence is None or not sequence.enabled or not sequence.steps:
-                    raise UserError("Цепочка follow-up выключена или удалена.")
-                campaign.followup_snapshot = sequence_snapshot(sequence)
-            # A random variant for each queued recipient, never one of the last two used;
-            # otherwise every lead gets the template.
-            picker = VariantPicker(campaign.message_variants or [template.body], self.rng)
-            queued = skipped = 0
-            recipients = session.scalars(
-                select(CampaignRecipient)
-                .where(
-                    CampaignRecipient.campaign_id == campaign.id,
-                    CampaignRecipient.status == "pending",
-                )
-                .order_by(CampaignRecipient.id)
-            ).all()
-            for recipient in recipients:
-                check = can_send_initial_outreach(
-                    session,
-                    recipient.lead_id,
-                    campaign.id,
-                    skip_previously_contacted=settings.outreach_skip_previously_contacted,
-                )
-                if not check.allowed:
-                    skip_recipient(session, recipient, check.reason, check.details)
-                    skipped += 1
-                    continue
-                lead = session.get(Lead, recipient.lead_id)
-                variant = picker.pick()
-                rendered = self.renderer.render(
-                    variant, lead_variables(lead, session.get(LeadScoutProfile, lead.id))
-                )
-                if not rendered.valid:
-                    skip_recipient(
-                        session, recipient, reasons.MESSAGE_REJECTED, " ".join(rendered.errors)
-                    )
-                    skipped += 1
-                    continue
+                skipped += 1
+                continue
+            if personalized is None:
                 picker.used(variant)
-                sender = allocator.allocate(session, lead.id, campaign.sender_ids)
-                recipient.status, recipient.queued_at = "queued", now
-                recipient.sender_account_id = sender
-                recipient.rendered_message = rendered.text
-                session.add(
-                    OutboundMessageJob(
-                        campaign_id=campaign.id,
-                        recipient_id=recipient.id,
-                        idempotency_key=initial_key(campaign.id, lead.id),
-                        sender_account_id=sender,
-                        scheduled_at=start_at,
-                        status="pending" if later else "ready",
-                        variant=variant,
-                        body=rendered.text,
-                    )
-                )
-                events.emit(
-                    session,
-                    campaign.id,
-                    "recipient:queued",
+            sender = allocator.allocate(
+                session, lead.id, active if personalized is not None else campaign.sender_ids
+            )
+            recipient.status, recipient.queued_at = "queued", now
+            recipient.sender_account_id = sender
+            recipient.rendered_message = rendered.text
+            session.add(
+                OutboundMessageJob(
+                    campaign_id=campaign.id,
                     recipient_id=recipient.id,
-                    username=recipient.username,
-                    sender_id=sender,
+                    idempotency_key=initial_key(campaign.id, lead.id),
+                    sender_account_id=sender,
+                    scheduled_at=start_at,
+                    status="pending" if later else "ready",
+                    variant=variant,
+                    body=rendered.text,
                 )
-                queued += 1
-            campaign.status = "scheduled" if later else "running"
-            if not later:
-                campaign.started_at = now
-                events.emit(
-                    session, campaign.id, "campaign:started", queued=queued, skipped=skipped
-                )
-            refresh_counts(session, campaign)
-            return row_dict(campaign)
+            )
+            events.emit(
+                session,
+                campaign.id,
+                "recipient:queued",
+                recipient_id=recipient.id,
+                username=recipient.username,
+                sender_id=sender,
+            )
+            queued += 1
+        campaign.status = "scheduled" if later else "running"
+        if not later:
+            campaign.started_at = now
+            events.emit(
+                session, campaign.id, "campaign:started", queued=queued, skipped=skipped
+            )
+        refresh_counts(session, campaign)
+        return row_dict(campaign)
 
     def control(self, params: dict) -> dict:
         action = params.get("action")
