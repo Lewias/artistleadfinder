@@ -5255,7 +5255,7 @@ button:active:not(:disabled) {
 .assistant-screen .assistant-feed {
   min-height: 0;
 }
-.assistant-screen :is(.assistant-ask, .assistant-disclosure) {
+.assistant-screen :is(.assistant-ask, .assistant-disclosure, .assistant-composer-info) {
   flex-shrink: 0;
 }
 .assistant-layout {
@@ -5502,8 +5502,21 @@ button:active:not(:disabled) {
   border-radius: var(--radius);
   background: var(--panel);
 }
+.assistant-composer-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto 8px;
+}
+.assistant-composer-info span {
+  overflow-wrap: anywhere;
+}
 .assistant-ask textarea {
   flex: 1;
+  min-width: 0;
   border: 0;
   background: transparent;
   box-shadow: none;

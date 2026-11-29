@@ -125,6 +125,9 @@ class IdleCloser:
             window = self.chromium.windows.get(identifier)
             if window is None:
                 continue
+            agent_tab = getattr(self.chromium, "agent_tab", None)
+            if agent_tab and agent_tab.profile == identifier and not agent_tab.page.is_closed():
+                continue
             if busy:
                 window.worked = window.worked or worked
                 window.idle_since = None

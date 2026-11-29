@@ -814,15 +814,20 @@ fn assistant_rounds(app: tauri::AppHandle, core: Core, closing: ShellState) {
         if closing.closing() {
             break;
         }
-        start_requested_parsers(&app, &core, &closing);
+        serve_assistant_requests(&app, &core, &closing);
+        if !closing.closing() && !closing.paused() {
+            let _ = tauri::async_runtime::block_on(backend_request(
+                core.clone(),
+                "assistant.task_tick_internal".into(),
+                json!({}),
+            ));
+        }
         std::thread::sleep(Duration::from_secs(20));
     }
 }
 
-/// Parser runs the assistant asked for (a confirmed proposal or «Автоведение»): the window
-/// is opened when it is closed and the run starts the way the «Парсер» button starts it.
-/// The core hears whether it started.
-fn start_requested_parsers(app: &tauri::AppHandle, core: &Core, closing: &ShellState) {
+/// Browser windows and parser runs requested by the assistant use the desktop opener.
+fn serve_assistant_requests(app: &tauri::AppHandle, core: &Core, closing: &ShellState) {
     let request = |method: &str, params: Value| {
         tauri::async_runtime::block_on(backend_request(core.clone(), method.into(), params))
     };
@@ -837,11 +842,22 @@ fn start_requested_parsers(app: &tauri::AppHandle, core: &Core, closing: &ShellS
         let Some(id) = wanted["profile_id"].as_str() else {
             break;
         };
-        let started = (|| {
+        let ensure_open = || {
             let open = request("browser.runtime.is_open", json!({"id":id}))?;
             if open["open"].as_bool() != Some(true) {
                 tauri::async_runtime::block_on(open_window(app, core.clone(), id))?;
             }
+            Ok::<(), String>(())
+        };
+        if wanted["kind"] == "browser_open" {
+            let _ = request(
+                "assistant.shell_result_internal",
+                json!({"request_id":wanted["request_id"],"error":ensure_open().err()}),
+            );
+            continue;
+        }
+        let started = (|| {
+            ensure_open()?;
             let created = request(
                 "scout.start_internal",
                 json!({"profile_id":id,"name":"Парсер от ассистента"}),

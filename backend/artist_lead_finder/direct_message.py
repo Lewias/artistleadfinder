@@ -54,6 +54,7 @@ from .message_typer import (
     MessageTypingCancelled,
     MessageTypingMismatch,
     clear_input,
+    read_message_input_text,
 )
 
 log = logging.getLogger(__name__)
@@ -288,6 +289,19 @@ def header_match(pane: dict, username: str) -> str:
     return "unknown"
 
 
+def exclusive_recipient(pane: dict, username: str) -> bool:
+    """A manual reply requires one verified profile in the conversation header."""
+    recipients = set()
+    for href in pane.get("links") or []:
+        parsed = urlparse(href)
+        if parsed.hostname not in (None, "instagram.com", "www.instagram.com"):
+            continue
+        match = PROFILE_PATH.fullmatch(parsed.path.lower())
+        if match and match.group(1) not in NOT_PROFILES:
+            recipients.add(match.group(1))
+    return recipients == {username}
+
+
 @dataclass
 class Opened:
     index: int
@@ -326,6 +340,7 @@ class DirectSender:
         previous: list[str],
         known_inbound: list[str],
         guard: Callable[[], str | None],
+        claim_reply: Callable[[], bool] | None,
         rate_limited: Callable[[], bool],
         typer: MessageTyper,
         clock: Callable[[], float],
@@ -337,6 +352,7 @@ class DirectSender:
         self.previous = [normalized(item) for item in previous if normalized(item)]
         self.known_inbound = {normalized(item) for item in known_inbound if normalized(item)}
         self.guard = guard
+        self.claim_reply = claim_reply
         self.rate_limited = rate_limited
         self.typer = typer
         self.clock = clock
@@ -379,6 +395,13 @@ class DirectSender:
 
     def open(self) -> Opened:
         path = urlparse(self.page.url).path
+        if self.mode == "reply":
+            # Only the conversation already opened and read by the assistant.
+            index = self._reply_index()
+            if index is None:
+                raise Stop("wrong_recipient")
+            thread = THREAD.match(path)
+            return Opened(index, "thread", thread.group(1) if thread else "")
         thread = THREAD.match(path)
         routes: list[str] = []
         if thread:
@@ -594,11 +617,21 @@ class DirectSender:
 
     # ---------- the thread before typing ----------
 
+    def _reply_index(self) -> int | None:
+        panes = [pane for pane in self.page.evaluate(PANES, [HEADER]) or [] if pane.get("visible")]
+        if len(panes) == 1 and exclusive_recipient(panes[0], self.username):
+            return int(panes[0]["index"])
+        return None
+
     def collect(self, index: int) -> list[dict]:
         found = self.page.evaluate(COLLECT, [HEADER, CENTER, index]) or {}
         return list(found.get("messages") or [])
 
     def check_history(self, index: int) -> None:
+        if self.mode == "reply":
+            if not any(item["side"] == "in" for item in human(self.collect(index))):
+                raise Stop("no_inbound")
+            return
         if self.mode == "followup":
             self._check_followup(index)
             return
@@ -750,16 +783,24 @@ class DirectSender:
             opened = self.open()
             self.check_history(opened.index)
             self.check("typing")
+            reply_url = page.url
             if self.clock() + len(self.text) * TYPE_SECONDS_PER_CHAR + CONFIRM_WAIT > (
                 self.started + BUDGET + 2.0
             ):
                 raise Stop("dialog")
             box = page.locator(COMPOSER).nth(opened.index)
+            if self.mode == "reply" and read_message_input_text(box).strip():
+                raise Stop("draft_exists")
             self.typer.type_message(page, box, self.text, cancelled=self._typing_stop())
             handle = box.element_handle(timeout=3000)
             base = self.baseline(self.state(handle))
             try:
                 self.check("enter")
+                if self.mode == "reply":
+                    if page.url != reply_url or self._reply_index() != opened.index:
+                        raise Stop("wrong_recipient")
+                    if self.claim_reply is None or not self.claim_reply():
+                        raise Stop("reply_already_attempted")
             except Stop:
                 # Typed but not sent: the draft does not stay in the box.
                 try:
@@ -827,6 +868,7 @@ def send_direct(
     previous: list[str] | None = None,
     known_inbound: list[str] | None = None,
     guard: Callable[[], str | None] = lambda: None,
+    claim_reply: Callable[[], bool] | None = None,
     rate_limited: Callable[[], bool] = lambda: False,
     typer: MessageTyper | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -836,10 +878,12 @@ def send_direct(
         return fail("no_instagram_tab")
     if not USERNAME.match(username) or not text.strip() or len(text) > MAX_TEXT:
         return fail("bad_request")
-    if mode not in ("initial", "followup"):
+    if mode not in ("initial", "followup", "reply"):
+        return fail("bad_request")
+    if mode == "reply" and claim_reply is None:
         return fail("bad_request")
     on_profile = parsed.path.rstrip("/").lower() == f"/{username}"
-    in_thread = mode == "followup" and bool(THREAD.match(parsed.path))
+    in_thread = mode in ("followup", "reply") and bool(THREAD.match(parsed.path))
     if not on_profile and not in_thread and url_problem(page.url) is None:
         return fail("no_instagram_tab")
     return DirectSender(
@@ -850,6 +894,7 @@ def send_direct(
         previous=previous or [],
         known_inbound=known_inbound or [],
         guard=guard,
+        claim_reply=claim_reply,
         rate_limited=rate_limited,
         typer=typer or MessageTyper(),
         clock=clock,

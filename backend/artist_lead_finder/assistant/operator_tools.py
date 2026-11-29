@@ -259,6 +259,7 @@ class OperatorTools:
     def _init_operator(self) -> None:
         # Parser starts waiting for the shell, and what the shell answered to the last ones.
         self.shell_requests: deque[dict] = deque()
+        self.browser_open_waiters: dict = {}
         self.shell_notes: deque[dict] = deque(maxlen=10)
         self.browser_changes: dict[str, dict] = {}
 
@@ -301,6 +302,14 @@ class OperatorTools:
             return self.shell_requests.popleft() if self.shell_requests else None
 
     def shell_result(self, params: dict) -> dict:
+        if request_id := params.get("request_id"):
+            with self.action_lock:
+                pending = self.browser_open_waiters.get(request_id)
+                if pending:
+                    ready, answer = pending
+                    answer["error"] = params.get("error")
+                    ready.set()
+            return {"ok": bool(pending)}
         error = str(params.get("error") or "")[:300]
         self.shell_notes.append(
             {

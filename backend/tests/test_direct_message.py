@@ -3,12 +3,14 @@
 Every request is answered by `page.route`: nothing reaches Instagram.
 """
 
+import json
 import os
 
 import pytest
 
 from artist_lead_finder import direct_message
 from artist_lead_finder.direct_message import send_direct
+from artist_lead_finder.inbox.reader import read_thread
 
 os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -22,7 +24,7 @@ const button = [...document.querySelectorAll('main [role=button]')]
 if (button) button.onclick = () => setTimeout(() => {{
   history.pushState(null, '', '/direct/t/340282366/');
   document.querySelector('main').innerHTML =
-    '<div id="log"></div><div style="height:100px"></div>' + {history} +
+    {reply_header} + '<div id="log"></div><div style="height:100px"></div>' + {history} +
     '<div id="thread" style="display:flex;flex-direction:column"></div>' +
     '<div role="textbox" contenteditable="true" aria-label="Сообщение"></div>';
   const box = document.querySelector('[role=textbox]');
@@ -77,13 +79,14 @@ HISTORY = (
 )
 
 
-def profile_page(browser, username, buttons, fail_send=False, history=False):
+def profile_page(browser, username, buttons, fail_send=False, history=False, reply_header=False):
     page = browser.new_page(viewport={"width": 1280, "height": 720})
     html = PROFILE.format(
         name=username,
         buttons=buttons,
         fail_send=str(fail_send).lower(),
         history=HISTORY if history else "''",
+        reply_header=json.dumps(f'<a href="/{username}/">@{username}</a>' if reply_header else ""),
     )
     page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body=html))
     page.goto(f"https://www.instagram.com/{username}/")
@@ -142,6 +145,34 @@ def test_someone_already_in_direct_is_not_written_to(browser):
     assert send_direct(page, "jaycarter", "Yo Jay")["error"] == "existing_thread"
     assert page.evaluate("window.sent") is None
     assert page.locator("[role=textbox]").inner_text() == ""
+    page.close()
+
+
+def test_manual_reply_checks_the_header_and_uses_the_existing_conversation(browser):
+    page = profile_page(
+        browser, "jaycarter", FOLLOW + MESSAGE, history=True, reply_header=True
+    )
+    thread = read_thread(page, "jaycarter", for_reply=True)
+    assert thread["outcome"] == "read" and thread["thread_id"] == "340282366"
+    assert {"side": "in", "text": "yo who dis"} in thread["messages"]
+    assert send_direct(
+        page, "someoneelse", "Wrong recipient", mode="reply", claim_reply=lambda: True
+    )["error"] == "wrong_recipient"
+    sends = []
+
+    def claim():
+        if sends:
+            return False
+        sends.append("claimed")
+        return True
+
+    options = {"mode": "reply", "claim_reply": claim}
+    assert send_direct(page, "jaycarter", "It's $100", **options) == {
+        "outcome": "sent", "thread_id": "340282366", "confirmed": "interface",
+    }
+    result = send_direct(page, "jaycarter", "It's $100", **options)
+    assert result["error"] == "reply_already_attempted"
+    assert page.evaluate("window.sent") == ["It's $100"]
     page.close()
 
 

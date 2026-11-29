@@ -863,6 +863,16 @@ export interface AssistantState {
   /** Sending through Messages on this Mac: off outside macOS. */
   mac_send: { enabled: boolean; description: string };
   sends: AssistantSend[];
+  agent?: {
+    workspace: string | null;
+    task: {
+      id: number;
+      status: 'running' | 'waiting' | 'paused' | 'done' | 'failed' | 'cancelled';
+      steps: number;
+      error: string;
+      waiting_for: number | null;
+    } | null;
+  };
 }
 /** «Диалоги» iMessage: a one-to-one chat of the Mac's Messages and its CRM contact. */
 export interface IMessageDialogContact {

@@ -52,7 +52,7 @@ def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Sessio
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory.begin() as session:
         versions = list(session.scalars(select(SchemaMigration.version)))
-        if any(version > 32 for version in versions):
+        if any(version > 35 for version in versions):
             engine.dispose()
             raise NewerDatabaseError(
                 "База данных создана более новой версией Artist Lead Finder. Установите "
@@ -71,6 +71,10 @@ def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Sessio
             "last_contacted_at": "DATETIME",
         },
         "outreach_templates": {"hidden": "BOOLEAN NOT NULL DEFAULT 0"},
+        "assistant_tasks": {
+            "browser_profile": "VARCHAR(32)",
+            "instagram_reply_claimed": "BOOLEAN NOT NULL DEFAULT 0",
+        },
         "outreach_campaigns": {
             "message_variants": "JSON NOT NULL DEFAULT '[]'",
             "followup_snapshot": "JSON NOT NULL DEFAULT '{}'",
@@ -330,6 +334,13 @@ def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Sessio
             """)
             )
             session.add(SchemaMigration(version=32))
+        # Schema 33: persistent assistant task checkpoints (new table only).
+        if session.get(SchemaMigration, 33) is None:
+            session.add(SchemaMigration(version=33))
+        if session.get(SchemaMigration, 34) is None:
+            session.add(SchemaMigration(version=34))
+        if session.get(SchemaMigration, 35) is None:
+            session.add(SchemaMigration(version=35))
     return engine, factory
 
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, MessageSquarePlus, Play, Send, Square, Wrench, X } from 'lucide-react';
+import { ChevronRight, FolderOpen, MessageSquarePlus, Play, Send, Square, Wrench, X } from 'lucide-react';
+import { open } from '@tauri-apps/plugin-dialog';
 import { api } from '../services/api';
 import { useResource } from '../hooks/useResource';
 import ReactMarkdown from 'react-markdown';
@@ -12,12 +13,11 @@ import { ErrorToast } from '../components/Toaster';
 import { errorText } from '../lib/errors';
 
 const SUGGESTIONS = [
+  'Объясни, как считаются музыкальные роялти',
+  'Найди источники о музыкальных трендах',
   'Кто ждёт ответа в iMessage?',
-  'Кто из лидов может купить бит прямо сейчас?',
-  'Я кому-то обещал пак битов или файл и забыл отправить?',
-  'Кому стоит написать сегодня?',
   'Что лучше ответить тем, кто ждёт больше дня?',
-  'Обнови статусы в CRM по последним перепискам',
+  'Почему остановилась рассылка?',
 ];
 
 /** The answer as Markdown; links stay text (the app window must not navigate away). */
@@ -87,9 +87,15 @@ export function Assistant() {
   const [error, setError] = useState('');
   const bottom = useRef<HTMLDivElement>(null);
   const waiting = awaitingMessages(data?.sends ?? []);
+  const task = data?.agent?.task;
+  const taskActive = task?.status === 'running' || task?.status === 'waiting' || task?.status === 'paused';
+  const workspace = data?.agent?.workspace;
 
   // Often while it works or Messages is sending, rarely otherwise.
-  useEffect(() => setPoll(data?.running ? 1500 : waiting ? 3000 : 10000), [data?.running, waiting]);
+  useEffect(
+    () => setPoll(data?.running ? 1500 : waiting || taskActive ? 3000 : 10000),
+    [data?.running, waiting, taskActive],
+  );
   // The braces matter: newer WebViews return a Promise from scrollIntoView, and React
   // would call a returned value as the effect's cleanup, which blanks the whole window.
   useEffect(() => {
@@ -107,11 +113,19 @@ export function Assistant() {
     }
   };
   const ask = async (text: string) => {
-    if (!text.trim()) return;
+    if (!text.trim() || taskActive || data?.running) return;
     const result = await call('assistant.ask', { text });
     if (result) {
       setQuestion('');
       setPoll(1500);
+    }
+  };
+  const chooseFolder = async () => {
+    try {
+      const path = await open({ directory: true, multiple: false, title: 'Рабочая папка ассистента' });
+      if (typeof path === 'string') await call('assistant.task_workspace', { path });
+    } catch (err) {
+      setError(errorText(err));
     }
   };
   if (!data) return <div className="screen">{state.error || 'Загрузка…'}</div>;
@@ -139,7 +153,7 @@ export function Assistant() {
       <PageHeader
         page="assistant"
         actions={
-          <Button variant="outline" disabled={data.running} onClick={() => void call('assistant.new_chat')}>
+          <Button variant="outline" disabled={data.running || taskActive} onClick={() => void call('assistant.new_chat')}>
             <MessageSquarePlus size={14} /> Новый чат
           </Button>
         }
@@ -202,6 +216,37 @@ export function Assistant() {
             {data.error && <p className="board-warning">{data.error}</p>}
             <div ref={bottom} />
           </div>
+          {(workspace || task?.status === 'paused' || task?.status === 'waiting') && (
+            <div className="assistant-composer-info">
+              {workspace && (
+                <span className="helper" title={workspace}>
+                  {workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace}
+                </span>
+              )}
+              {workspace && !taskActive && (
+                <Button
+                  icon type="button" variant="outline" aria-label="Убрать доступ к папке"
+                  disabled={data.running} onClick={() => void call('assistant.task_workspace', { path: null })}
+                >
+                  <X size={14} />
+                </Button>
+              )}
+              {task?.status === 'waiting' && (
+                <span className="helper" role="status">Жду завершения поиска №{task.waiting_for}</span>
+              )}
+              {task?.status === 'paused' && (
+                <Button type="button" variant="outline" onClick={() => void call('assistant.task_resume', { id: task.id })}>
+                  <Play size={14} /> Продолжить
+                </Button>
+              )}
+              {!data.running && (task?.status === 'paused' || task?.status === 'waiting') && (
+                <Button type="button" variant="outline" onClick={() => void call('assistant.task_cancel', { id: task.id })}>
+                  Отменить
+                </Button>
+              )}
+            </div>
+          )}
+          {task?.error && <p className="board-warning assistant-disclosure" role="status">{task.error}</p>}
           <form
             className="assistant-ask"
             onSubmit={event => {
@@ -209,10 +254,17 @@ export function Assistant() {
               void ask(question);
             }}
           >
+            <Button
+              icon type="button" variant="outline" aria-label="Выбрать папку" title="Выбрать папку"
+              disabled={data.running || taskActive} onClick={() => void chooseFolder()}
+            >
+              <FolderOpen size={14} />
+            </Button>
             <textarea
               rows={2}
-              placeholder="Спросите что угодно о лидах и переписке…"
+              placeholder="Спросите что угодно…"
               value={question}
+              disabled={taskActive && !data.running}
               onChange={event => setQuestion(event.target.value)}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey) {
@@ -221,19 +273,19 @@ export function Assistant() {
                 }
               }}
             />
-            {data.running ? (
+            {data.running || task?.status === 'waiting' ? (
               <Button type="button" variant="outline" onClick={() => void call('assistant.stop')}>
-                <Square size={14} /> Остановить
+                <Square size={14} /> {taskActive ? 'Пауза' : 'Остановить'}
               </Button>
             ) : (
-              <Button type="submit" disabled={!question.trim()}>
-                <Send size={14} /> Спросить
+              <Button type="submit" disabled={!question.trim() || taskActive}>
+                <Send size={14} /> Отправить
               </Button>
             )}
           </form>
           <p className="assistant-disclosure">
-            Вопросы и выбранные фрагменты переписки отправляются сервису ассистента. Для отправки начните
-            команду с «Отправь» или «Ответь» и укажите, кому написать в iMessage.
+            Сервису модели передаются сообщения чата и нужные фрагменты страниц, переписки и файлов.
+            Для отправки начните команду с «Отправь» или «Ответь» и укажите получателя и канал.
           </p>
           <ErrorToast message={error || state.error} />
         </section>

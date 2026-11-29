@@ -29,6 +29,7 @@ from ..direct_message import (
     THREAD,
     UNAVAILABLE,
     USERNAME,
+    exclusive_recipient,
     header_match,
 )
 from ..instagram_state import account_problem
@@ -72,6 +73,7 @@ def read_thread(
     username: str,
     outbound: list[str] | None = None,
     *,
+    for_reply: bool = False,
     rate_limited: Callable[[], bool] = lambda: False,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
@@ -103,10 +105,10 @@ def read_thread(
                 return fail("rate_limited" if rate_limited() else "dialog")
             page.wait_for_timeout(POLL_MS)
         page.wait_for_timeout(int(SETTLE * 1000))
-        index = this_chat(page, username)
+        index = this_chat(page, username, exclusive=for_reply)
         if index is None:
-            return fail("dialog")
-        messages = collect(page, outbound or [], index)
+            return fail("wrong_recipient" if for_reply else "dialog")
+        messages = collect(page, outbound or [], index, rounds=0 if for_reply else SCROLL_ROUNDS)
     except Exception:
         return fail("rate_limited" if rate_limited() else "dialog")
     thread = THREAD.match(urlparse(page.url).path)
@@ -135,10 +137,14 @@ def open_from_profile(page, clock) -> str | None:
     return None
 
 
-def this_chat(page, username: str) -> int | None:
+def this_chat(page, username: str, *, exclusive: bool = False) -> int | None:
     """The message box of this person's chat: the one whose header names them, or the
     only chat open. Several chats and none of them theirs: None, nothing is read."""
     panes = [pane for pane in page.evaluate(PANES, [HEADER]) or [] if pane.get("visible")]
+    if exclusive:
+        if len(panes) == 1 and exclusive_recipient(panes[0], username):
+            return int(panes[0]["index"])
+        return None
     verdicts = [(pane, header_match(pane, username)) for pane in panes]
     matched = [pane for pane, verdict in verdicts if verdict == "match"]
     if matched:
@@ -148,13 +154,15 @@ def this_chat(page, username: str) -> int | None:
     return None
 
 
-def collect(page, outbound: list[str], index: int | None = None) -> list[dict]:
+def collect(
+    page, outbound: list[str], index: int | None = None, *, rounds=SCROLL_ROUNDS
+) -> list[dict]:
     """The visible messages, then up to SCROLL_ROUNDS screens back until our own first
     message is in view: replies come after it."""
     ours = {" ".join(text.split()) for text in outbound if text.strip()}
     found: list[dict] = []
     seen: set[tuple[str, str]] = set()
-    for round_ in range(SCROLL_ROUNDS + 1):
+    for round_ in range(rounds + 1):
         reached = False
         thread = page.evaluate(COLLECT, [HEADER, CENTER, index]) or {}
         for item in thread.get("messages") or []:
@@ -167,7 +175,7 @@ def collect(page, outbound: list[str], index: int | None = None) -> list[dict]:
                 continue
             seen.add((flat, side))
             found.append({"text": text, "side": side})
-        if reached or round_ == SCROLL_ROUNDS or not page.evaluate(SCROLL_UP, index):
+        if reached or round_ == rounds or not page.evaluate(SCROLL_UP, index):
             break
         page.wait_for_timeout(SCROLL_PAUSE_MS)
     return found[:MAX_MESSAGES]

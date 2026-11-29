@@ -359,6 +359,13 @@ class ApplicationService:
             "browser.runtime.threads_open": lambda p: chromium.threads_open(p["id"]),
             "browser.runtime.save": lambda p: chromium.save(p["id"]),
             "browser.runtime.navigate": lambda p: chromium.navigate(p["id"], p["url"]),
+            "browser.runtime.agent_browse": lambda p: chromium.agent_browse(
+                p["task_id"], p["profile"], p["action"], p["params"]
+            ),
+            "browser.runtime.agent_instagram_thread": lambda p: chromium.agent_instagram_thread(
+                p["task_id"], p["profile"], p["username"],
+                text=p.get("text"), guard=p.get("guard"), claim_reply=p.get("claim_reply"),
+            ),
             "browser.runtime.send_message": self._send_message,
             "browser.runtime.read_thread": lambda p: chromium.read_thread(
                 p["id"], str(p["username"]), [str(text) for text in p.get("outbound") or []]

@@ -293,7 +293,7 @@ def test_upgrade_cancels_old_background_work_and_keeps_history(activity, tmp_pat
         original.backup(copy)
         copy.execute("ALTER TABLE instagram_activity_state DROP COLUMN sent_in_batch")
         copy.execute("ALTER TABLE instagram_activity_state DROP COLUMN stage")
-        copy.execute("DELETE FROM schema_migrations WHERE version=32")
+        copy.execute("DELETE FROM schema_migrations WHERE version>=32")
         copy.execute(
             """INSERT INTO instagram_activity_state
                 (sender_id,campaign_id,disabled,stopped,discovery_number) VALUES (?,?,'[]',0,1)""",

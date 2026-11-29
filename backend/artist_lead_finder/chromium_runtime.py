@@ -11,11 +11,16 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse, urlsplit
 
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
+from playwright.sync_api import Error as PlaywrightError
 
 from . import profile_requests
+from .agent_browser import INSTAGRAM as INSTAGRAM_HOSTS
+from .agent_browser import AgentTab, browser_destination
+from .assistant.public_web import addresses
 from .browser_sessions import BrowserSessions
 from .database import application_data_dir
-from .direct_message import send_direct
+from .direct_message import USERNAME, send_direct
+from .errors import UserError
 from .external_browsers import ExternalWindow, ProfileClient
 from .inbox.reader import read_thread
 from .instagram_activity_browser import ActivityTab
@@ -282,6 +287,7 @@ class ChromiumRuntime:
         self.sessions = sessions
         self.playwright: Playwright | None = None
         self.windows: dict[str, Window] = {}
+        self.agent_tab: AgentTab | None = None
         self.installer = installer
         self.install: threading.Thread | None = None
         self.installed = not DOWNLOADS_CHROMIUM
@@ -352,6 +358,7 @@ class ChromiumRuntime:
                     if not page.is_closed()
                     and page not in window.existing_pages
                     and (window.activity_tab is None or page is not window.activity_tab.page)
+                    and (self.agent_tab is None or page is not self.agent_tab.page)
                 ]
                 if alive:
                     window.page = alive[-1]
@@ -362,6 +369,9 @@ class ChromiumRuntime:
         return None
 
     def _close(self, identifier: str) -> None:
+        if self.agent_tab and self.agent_tab.profile == identifier:
+            self.agent_tab.close()
+            self.agent_tab = None
         window = self.windows.pop(identifier, None)
         if window:
             # Closing the window by hand leaves the browser connected, so the session
@@ -643,6 +653,109 @@ class ChromiumRuntime:
         return {"ok": True, "rate_limited": window.rate_limited}
 
     @_on_browser_thread
+    def agent_browse(self, task_id: int, profile: str | None, action: str, params: dict) -> dict:
+        try:
+            tab = self.agent_tab
+            if action == "open":
+                target = browser_destination(params.get("url"), signed_in=profile is not None)
+                host = urlsplit(target).hostname
+                if (
+                    tab and tab.task_id == task_id and tab.profile == profile
+                    and host in tab.hosts and not tab.page.is_closed()
+                ):
+                    return tab.navigate(target)
+                if tab:
+                    tab.close()
+                    self.agent_tab = None
+                window = self._window(profile) if profile else None
+                if profile and window is None:
+                    raise UserError("Окно профиля закрыто. Откройте профиль заново.")
+                guest = None
+                if window:
+                    page = window.context.new_page()
+                    if window.external:
+                        window.opened_pages.add(page)
+                else:
+                    self._ready(wait=20)
+                    found = addresses(host)
+                    if not found:
+                        raise UserError("Адрес сайта не найден.")
+                    address = next((ip for ip in found if ":" not in ip), found[0])
+                    if ":" in address:
+                        address = f"[{address}]"
+                    guest = self._engine().launch(
+                        headless=False,
+                        args=[
+                            f"--host-resolver-rules=MAP {host} {address}, MAP * ~NOTFOUND",
+                            "--no-proxy-server",
+                            "--disable-quic",
+                        ],
+                    )
+                    try:
+                        page = guest.new_page(accept_downloads=False, service_workers="block")
+                    except Exception:
+                        guest.close()
+                        raise
+                self.agent_tab = AgentTab(task_id, profile, page, target, guest)
+                return self.agent_tab.navigate(target)
+            if not tab or tab.task_id != task_id or tab.profile != profile or tab.page.is_closed():
+                raise UserError("Сначала откройте страницу инструментом браузера.")
+            handlers = {
+                "observe": tab.observe, "click": tab.click, "scroll": tab.scroll, "back": tab.back
+            }
+            if action not in handlers:
+                raise UserError("Действие в браузере недоступно.")
+            return handlers[action](**params)
+        except (PlaywrightError, OSError):
+            raise UserError(
+                "Не удалось выполнить шаг в браузере. Проверьте окно и подключение."
+            ) from None
+
+    @_on_browser_thread
+    def agent_instagram_thread(
+        self, task_id: int, profile: str, username: str, *, text=None, guard=None, claim_reply=None
+    ) -> dict:
+        tab = self.agent_tab
+        if (
+            not tab or not profile or tab.profile != profile or tab.task_id != task_id
+            or tab.page.is_closed() or urlsplit(tab.page.url).hostname not in INSTAGRAM_HOSTS
+        ):
+            raise UserError("Сначала откройте Instagram в выбранном профиле.")
+        if not USERNAME.fullmatch(username):
+            raise UserError("Укажите Instagram username.")
+        if text is not None:
+            if tab.reply_thread != (username, tab.page.url):
+                raise UserError("Сначала прочитайте этот диалог, чтобы проверить получателя.")
+            return send_direct(
+                tab.page,
+                username,
+                text,
+                mode="reply",
+                guard=guard or (lambda: None),
+                claim_reply=claim_reply,
+                rate_limited=lambda: tab.limited,
+            )
+        tab.reply_thread = None
+        try:
+            tab.navigate(f"https://www.instagram.com/{username}/")
+        except PlaywrightError:
+            raise UserError("Не удалось открыть профиль получателя в Instagram.") from None
+        result = read_thread(
+            tab.page, username, for_reply=True, rate_limited=lambda: tab.limited
+        )
+        if result["outcome"] == "read":
+            tab.reply_thread = (username, tab.page.url)
+            messages = result["messages"]
+            result["messages"] = [
+                {"side": message["side"], "text": message["text"][:600]}
+                for message in messages[-20:]
+            ]
+            result["truncated"] = len(messages) > 20 or any(
+                len(message["text"]) > 600 for message in messages[-20:]
+            )
+        return result
+
+    @_on_browser_thread
     def warmup_action(self, identifier: str, action: str, value: str) -> dict:
         window = self._window(identifier)
         if not window:
@@ -841,6 +954,9 @@ class ChromiumRuntime:
 
     @_on_browser_thread
     def shutdown(self) -> None:
+        if self.agent_tab:
+            self.agent_tab.close()
+            self.agent_tab = None
         for identifier in list(self.windows):
             self._close(identifier)
         if self.playwright:

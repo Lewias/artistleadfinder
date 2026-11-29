@@ -1061,6 +1061,34 @@ class AssistantTurn(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
+class AssistantTask(Base):
+    """One durable agent run, with a checkpoint between tool calls."""
+
+    __tablename__ = "assistant_tasks"
+    __table_args__ = (
+        CheckConstraint("status IN ('running','waiting','paused','done','failed','cancelled')"),
+        Index(
+            "ix_assistant_one_active_task",
+            text("1"),
+            unique=True,
+            sqlite_where=text("status IN ('running','waiting','paused')"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation: Mapped[int]
+    first_turn_id: Mapped[int] = mapped_column(ForeignKey("assistant_turns.id", ondelete="CASCADE"))
+    last_turn_id: Mapped[int]
+    status: Mapped[str] = mapped_column(String(10), default="running")
+    workspace: Mapped[str | None]
+    browser_profile: Mapped[str | None] = mapped_column(String(32))
+    instagram_reply_claimed: Mapped[bool] = mapped_column(default=False)
+    steps: Mapped[int] = mapped_column(default=0)
+    checkpoint: Mapped[dict] = mapped_column(JSON, default=dict)
+    private_context: Mapped[bool] = mapped_column(default=False)
+    error: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class AssistantDraft(Base):
     """An assistant iMessage, either a draft for review or a message submitted for sending."""
 

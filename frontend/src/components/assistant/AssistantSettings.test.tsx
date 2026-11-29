@@ -49,6 +49,8 @@ describe('ready assistant without provider setup', () => {
   it('opens the chat immediately without model selection', () => {
     const html = renderToStaticMarkup(<Assistant />);
     expect(html).toContain('Спросите что угодно');
+    expect(html.match(/<textarea\b/g)).toHaveLength(1);
+    expect(html).not.toMatch(/>\s*Задача\s*<\/button>/);
     hasNoSetup(html);
   });
 
