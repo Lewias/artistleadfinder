@@ -1,19 +1,67 @@
-"""Files explicitly shared with the assistant. Reports are created as new files."""
+"""File operations in the folder explicitly shared with the assistant."""
 
+import codecs
 import csv
 import io
+import os
 import re
+import stat
+import tempfile
 from decimal import Context, Decimal
+from fnmatch import fnmatchcase
+from hashlib import sha256
 from itertools import islice
 from pathlib import Path
 
 from ..errors import UserError
-from .beats import AUDIO, scan_beats
+from .beats import scan_beats
+from .images import FORMATS, MAX_IMAGE_BYTES, image_block
 
-READABLE = {".txt", ".md", ".csv", ".tsv", ".json", ".log"}
+READABLE = {
+    ".txt",
+    ".md",
+    ".rst",
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".log",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".yaml",
+    ".yml",
+    ".xml",
+    ".py",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".css",
+    ".scss",
+    ".html",
+    ".htm",
+    ".sql",
+    ".rs",
+    ".go",
+    ".java",
+    ".kt",
+    ".cs",
+    ".c",
+    ".h",
+    ".cpp",
+    ".sh",
+    ".ps1",
+    ".bat",
+    ".cmd",
+}
+EDITABLE = READABLE - {".log"}
 REPORTS = {".txt", ".md", ".json"}
 MAX_BYTES = 2_000_000
 MAX_ROWS = 25_000
+MAX_CHANGE = 12_000
 
 
 def shared_folder(value: str) -> str:
@@ -69,7 +117,7 @@ class TaskWorkspace:
         for entry in scanned[:300]:
             if entry.name.startswith(".") or entry.is_symlink() or entry.is_junction():
                 continue
-            if entry.is_dir() or (entry.is_file() and entry.suffix.lower() in READABLE | AUDIO):
+            if entry.is_dir() or entry.is_file():
                 files.append(
                     {"path": entry.relative_to(self.root).as_posix(), "directory": entry.is_dir()}
                 )
@@ -79,11 +127,76 @@ class TaskWorkspace:
             "truncated": len(files) > 80 or len(scanned) > 300,
         }
 
+    def find(self, path="", pattern="*", contains="", *, cancelled) -> dict:
+        folder = self._path(path)
+        if not folder.is_dir():
+            raise UserError("Папка не найдена.")
+        if (
+            not isinstance(pattern, str)
+            or not 1 <= len(pattern) <= 160
+            or not isinstance(contains, str)
+            or len(contains) > 200
+        ):
+            raise UserError("Укажите короткую маску имени и, при необходимости, фрагмент текста.")
+        pattern, needle = pattern.casefold().replace("\\", "/"), contains.casefold()
+        matches, inspected, read_bytes = [], 0, 0
+        for base, directories, files in os.walk(folder):
+            if cancelled():
+                raise UserError("Поиск файлов остановлен.")
+            directory = Path(base)
+            directories[:] = sorted(
+                name
+                for name in directories
+                if not name.startswith(".")
+                and not (directory / name).is_symlink()
+                and not (directory / name).is_junction()
+            )
+            inspected += len(directories)
+            for name in sorted(files):
+                if cancelled():
+                    raise UserError("Поиск файлов остановлен.")
+                inspected += 1
+                if inspected > 4000 or read_bytes > 8_000_000 or len(matches) >= 30:
+                    return {"matches": matches, "truncated": True}
+                file = directory / name
+                relative = file.relative_to(self.root).as_posix()
+                if name.startswith(".") or not (
+                    fnmatchcase(name.casefold(), pattern)
+                    or fnmatchcase(relative.casefold(), pattern)
+                ):
+                    continue
+                try:
+                    if not self._path(relative).is_file():
+                        continue
+                    match = {"path": relative}
+                    if needle:
+                        data, raw = self._read_text(relative, READABLE)
+                        read_bytes += len(raw)
+                        for number, line in enumerate(data.splitlines(), 1):
+                            if needle in line.casefold():
+                                match.update(line=number, text=line[:320])
+                                break
+                        else:
+                            continue
+                    matches.append(match)
+                except (OSError, UserError, ValueError):
+                    continue
+            if inspected > 4000:
+                return {"matches": matches, "truncated": True}
+        return {"matches": matches, "truncated": False}
+
     def beats(self, *, cancelled, **filters) -> dict:
         result = scan_beats(self._path("."), cancelled=cancelled, **filters)
         return {"folder": self.root.name or self.root.anchor, **result}
 
-    def _text(self, path, allowed) -> str:
+    def image(self, path: str) -> dict:
+        file = self._path(path)
+        if file.suffix.lower() not in FORMATS or not file.is_file():
+            raise UserError("Изображение не найдено или его формат не поддерживается.")
+        with file.open("rb") as stream:
+            return image_block(stream.read(MAX_IMAGE_BYTES + 1), file.name)
+
+    def _read_text(self, path, allowed) -> tuple[str, bytes]:
         file = self._path(path)
         if file.suffix.lower() not in allowed or not file.is_file():
             raise UserError("Файл не найден или его формат не поддерживается.")
@@ -94,14 +207,15 @@ class TaskWorkspace:
         if b"\x00" in raw:
             raise UserError("Файл должен быть текстовым в UTF-8.")
         try:
-            return raw.decode("utf-8-sig")
+            return raw.decode("utf-8-sig"), raw
         except UnicodeDecodeError:
             raise UserError("Сохраните файл в UTF-8.") from None
 
     def read(self, path, start_line=1) -> dict:
         if type(start_line) is not int or start_line < 1:
             raise UserError("Номер строки должен быть положительным целым числом.")
-        lines = self._text(path, READABLE).splitlines()
+        data, raw = self._read_text(path, READABLE)
+        lines = data.splitlines()
         start = min(start_line - 1, len(lines))
         end = start
         size = 0
@@ -117,10 +231,70 @@ class TaskWorkspace:
             "text": "\n".join(lines[start:end]),
             "total_lines": len(lines),
             "next_line": end + 1 if end < len(lines) else None,
+            "revision": sha256(raw).hexdigest(),
+        }
+
+    def create(self, path, content) -> dict:
+        file = self._path(path)
+        if file.suffix.lower() not in EDITABLE:
+            raise UserError("Выберите имя поддерживаемого текстового файла.")
+        if not isinstance(content, str) or len(content) > MAX_CHANGE or "\x00" in content:
+            raise UserError(f"Укажите текст UTF-8 до {MAX_CHANGE} символов.")
+        data = content.encode("utf-8")
+        if not file.parent.is_dir():
+            raise UserError("Папка для нового файла должна существовать.")
+        try:
+            with file.open("xb") as stream:
+                stream.write(data)
+        except FileExistsError:
+            raise UserError(
+                "Файл с таким именем уже есть. Для изменения используйте file_edit."
+            ) from None
+        return {
+            "created": file.relative_to(self.root).as_posix(),
+            "revision": sha256(data).hexdigest(),
+        }
+
+    def edit(self, path, revision, old_text, new_text) -> dict:
+        if (
+            not isinstance(old_text, str)
+            or not 1 <= len(old_text) <= MAX_CHANGE
+            or not isinstance(new_text, str)
+            or len(new_text) > MAX_CHANGE
+            or "\x00" in new_text
+        ):
+            raise UserError(f"Для замены укажите фрагменты текста до {MAX_CHANGE} символов.")
+        file = self._path(path)
+        text, raw = self._read_text(path, EDITABLE)
+        if sha256(raw).hexdigest() != revision:
+            raise UserError("Файл изменился. Прочитайте его заново перед правкой.")
+        # file_read presents logical lines, including for Windows files.
+        newline = "\r\n" if "\r\n" in text and "\n" not in text.replace("\r\n", "") else "\n"
+        old_text = old_text.replace("\r\n", "\n").replace("\n", newline)
+        new_text = new_text.replace("\r\n", "\n").replace("\n", newline)
+        position = text.find(old_text)
+        if position < 0 or position != text.rfind(old_text):
+            raise UserError("Фрагмент должен встречаться ровно один раз. Добавьте контекст.")
+        data = (text[:position] + new_text + text[position + len(old_text) :]).encode("utf-8")
+        if raw.startswith(codecs.BOM_UTF8):
+            data = codecs.BOM_UTF8 + data
+        if len(data) > MAX_BYTES:
+            raise UserError("Файл после правки должен быть не больше 2 МБ.")
+        if data != raw:
+            with tempfile.TemporaryDirectory(prefix=".verse-edit-", dir=file.parent) as directory:
+                temporary = Path(directory) / file.name
+                temporary.write_bytes(data)
+                temporary.chmod(stat.S_IMODE(file.stat().st_mode))
+                if self._read_text(path, EDITABLE)[1] != raw:
+                    raise UserError("Файл изменился. Прочитайте его заново перед правкой.")
+                temporary.replace(self._path(path))
+        return {
+            "edited": file.relative_to(self.root).as_posix(),
+            "revision": sha256(data).hexdigest(),
         }
 
     def analyze_csv(self, path, value_column="", group_by="") -> dict:
-        data = self._text(path, {".csv", ".tsv"})
+        data, _ = self._read_text(path, {".csv", ".tsv"})
         try:
             dialect = csv.Sniffer().sniff(data[:4096], delimiters=",;\t")
         except csv.Error:

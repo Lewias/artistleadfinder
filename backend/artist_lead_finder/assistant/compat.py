@@ -66,6 +66,14 @@ def _text(content) -> str:
     return "\n".join(part for part in parts if part)
 
 
+def _image(block: dict) -> dict:
+    source = block["source"]
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{source['media_type']};base64,{source['data']}"},
+    }
+
+
 def to_chat(system, messages: list[dict]) -> list[dict]:
     """Anthropic system + messages → chat completions messages."""
     out: list[dict] = []
@@ -98,15 +106,33 @@ def to_chat(system, messages: list[dict]) -> list[dict]:
                 out.append(item)
             continue
         # A user turn: tool results answer the calls first, then any text.
+        parts = []
         for block in content:
             if isinstance(block, dict) and block.get("type") == "tool_result":
                 body = block.get("content")
+                if isinstance(body, list):
+                    images = [
+                        part for part in body
+                        if isinstance(part, dict) and part.get("type") == "image"
+                    ]
+                    if images:
+                        parts.append({"type": "text", "text": f"Из инструмента: {_text(body)}"})
+                        parts.extend(_image(image) for image in images)
                 body = body if isinstance(body, str) else _text(body)
                 if block.get("is_error"):
                     body = f"Ошибка: {body}"
                 out.append({"role": "tool", "tool_call_id": block["tool_use_id"], "content": body})
         text = _text(content)
-        if text:
+        parts.extend(
+            _image(block)
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "image"
+        )
+        if parts:
+            if text:
+                parts.insert(0, {"type": "text", "text": text})
+            out.append({"role": "user", "content": parts})
+        elif text:
             out.append({"role": "user", "content": text})
     return out
 
@@ -236,7 +262,7 @@ class CompatClient:
             request["tools"] = to_functions(tools)
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": "ArtistLeadFinder/0.13.2",
+            "User-Agent": "ArtistLeadFinder/0.13.3",
         }
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"

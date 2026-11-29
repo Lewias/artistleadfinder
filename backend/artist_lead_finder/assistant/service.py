@@ -48,6 +48,7 @@ from .desktop import Desktop
 from .desktop import executable as desktop_executable
 from .dialogs import IMessageDialogs
 from .duty import Duty
+from .images import attachments, provider_block
 from .mac_send import DO_NOT_CONTACT, MacSend, Transport, in_thread
 from .messages_db import MessagesDb
 from .operator_tools import OPERATOR_LABELS, OPERATOR_TOOLS, OperatorTools
@@ -332,6 +333,9 @@ previous_exchange — предыдущие видимые реплики, тол
 Обычный запуск кампании, подмена списка или настроек не заменяют персональную отправку.
 Для desktop_access разрешай чтение конкретного окна, явно нужного для поручения.
 Для desktop_action учитывай назначение элемента. Навигация к запрошенным данным допустима.
+Для file_create и file_edit разрешай запись в рамках порученной задачи, включая выбранные
+ассистентом имена и текст, если пользователь делегировал их. Просьба прочитать или проверить
+файл не разрешает изменить его.
 Для отправки, удаления, покупки или изменения требуется явная просьба о соответствующем эффекте.
 Просмотр или анализ записей не разрешает их изменение.
 ID может обозначать найденную по запросу запись, если назначение и масштаб операции ясны."""
@@ -578,6 +582,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
             "assistant.ask": self.ask,
             "assistant.task_resume": self.task_resume,
             "assistant.task_cancel": self.task_cancel,
+            "assistant.task_command": self.task_command,
             "assistant.task_workspace": self.task_workspace,
             "assistant.task_tick_internal": self.task_tick,
             "assistant.stop": self.stop,
@@ -661,7 +666,8 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
 
     def ask(self, params: dict) -> dict:
         text = str(params.get("text") or "").strip()
-        if not text:
+        images = attachments(params.get("images", []))
+        if not text and not images:
             raise UserError("Напишите, что сделать.")
         if len(text) > MAX_QUESTION:
             raise UserError(f"Не длиннее {MAX_QUESTION} символов.")
@@ -679,14 +685,16 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
             self.error = ""
             self.step = "Думаю"
             self.thread = threading.Thread(
-                target=self._run, args=(text, workspace), name="assistant", daemon=True
+                target=self._run, args=(text, workspace, images), name="assistant", daemon=True
             )
             self.thread.start()
         return self.state({})
 
     # ---------- the run ----------
 
-    def _history(self, session, conversation: int, before: int) -> tuple[list[dict], dict]:
+    def _history(
+        self, session, conversation: int, before: int, *, carry_images=False
+    ) -> tuple[list[dict], dict]:
         # Carry plain chat forward. Prior tool context is opt-in via recent_chat and
         # must not silently enter a task that can use the network.
         turns = session.scalars(
@@ -699,7 +707,8 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         for turn in turns:
             text = [block for block in turn.content if block.get("type") == "text"]
             if turn.role == "user" and text:
-                groups.append((text, []))
+                images = [block for block in turn.content if block.get("type") == "image"]
+                groups.append((text, [], images))
                 previous_exchange = {"user": "\n".join(block["text"] for block in text)[:4000]}
             elif groups:
                 groups[-1][1].extend(turn.content)
@@ -712,7 +721,9 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 else:
                     previous_exchange.pop("assistant", None)
         messages = []
-        for question, response in groups:
+        for index, (question, response, images) in enumerate(groups):
+            if images and carry_images and index == len(groups) - 1:
+                question = [*question, *images]
             messages.append({"role": "user", "content": question})
             answer = [block for block in response if block.get("type") == "text"]
             if not answer or any(
@@ -788,13 +799,17 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         if config["provider"] == "anthropic":
             extras["cache_control"] = {"type": "ephemeral"}
             extras["output_config"] = {"effort": "medium"}
+        messages = [
+            {**message, "content": [provider_block(block) for block in message["content"]]}
+            for message in messages
+        ]
         response = client.messages.create(
             model=MODEL, max_tokens=8000, system=system, tools=tools, messages=messages, **extras
         )
         self._record_usage(MODEL, response.usage)
         return response
 
-    def _run(self, text: str, workspace: str | None) -> None:
+    def _run(self, text: str, workspace: str | None, images: list[dict]) -> None:
         conversation = self.conversation()
         self.imessage_sends.clear()
         try:
@@ -803,6 +818,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
             self.sales_rules.initialize()
             # The date goes with the question, so the cached prefix stays the same.
             question = [{"type": "text", "text": f"[Сегодня {self.today().isoformat()}]\n{text}"}]
+            question.extend(images)
             beats_path = folder_from_message(text)
             if beats_path is not None:
                 workspace = shared_folder(beats_path)
@@ -813,6 +829,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 workspace,
                 remember_workspace=beats_path is not None,
                 scan_beats=bool(beats_path and text.strip('"«»`') == beats_path),
+                has_images=bool(images),
             )
             self._run_agent(task_id, config, client)
         except UserError as error:
@@ -1119,7 +1136,12 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 kind = block.get("type")
                 if turn.role == "user" and kind == "text":
                     text = re.sub(r"^\[Сегодня [^\]]*\]\n", "", block.get("text") or "")
+                    pictures = [
+                        image["filename"] for image in turn.content if image.get("type") == "image"
+                    ]
                     item = {"kind": "user", "text": text}
+                    if pictures:
+                        item["images"] = pictures
                     if folder := workspaces.get(turn.id):
                         item["workspace"] = folder
                     items.append(item)
@@ -1129,7 +1151,10 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                     if retired_tool(block):
                         continue
                     name = block.get("name") or ""
-                    if name in (INSTAGRAM_REPLY["name"], "beat_catalog", "outreach_send_batch"):
+                    if name in (
+                        INSTAGRAM_REPLY["name"], "beat_catalog", "outreach_send_batch",
+                        "file_create", "file_edit", "run_command",
+                    ):
                         tracked_tools[block.get("id")] = name
                     items.append(
                         {
@@ -1150,7 +1175,19 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                         continue
                     if not isinstance(result, dict):
                         continue
-                    if tracked_tools[block["tool_use_id"]] == "beat_catalog":
+                    tool_name = tracked_tools[block["tool_use_id"]]
+                    if tool_name in {"file_create", "file_edit"}:
+                        key = "created" if tool_name == "file_create" else "edited"
+                        if isinstance(result.get(key), str):
+                            label = "Файл создан" if key == "created" else "Файл изменён"
+                            items.append({"kind": "tool", "text": f"{label}: {result[key]}"})
+                        continue
+                    if tool_name == "run_command":
+                        if type(result.get("exit_code")) is int:
+                            label = f"Команда завершилась с кодом {result['exit_code']}"
+                            items.append({"kind": "tool", "text": label})
+                        continue
+                    if tool_name == "beat_catalog":
                         total, matches = result.get("total"), result.get("matches")
                         if type(total) is int and type(matches) is int:
                             label = (

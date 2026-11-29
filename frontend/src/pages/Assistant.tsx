@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, FolderOpen, MessageSquarePlus, Play, Send, Square, Wrench, X } from 'lucide-react';
+import { ChevronRight, FolderOpen, ImagePlus, MessageSquarePlus, Play, Send, Square, Wrench, X } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { api } from '../services/api';
 import { useResource } from '../hooks/useResource';
@@ -8,6 +8,7 @@ import type { AssistantChatSend, AssistantItem, AssistantSend, AssistantState } 
 import { PageHeader } from '../components/PageHeader';
 import { SEND_STATES, awaitingMessages } from '../components/assistant/macSend';
 import { chatBlocks } from '../components/assistant/chat';
+import { attachImages, IMAGE_ACCEPT, type ChatImage } from '../components/assistant/images';
 import { Button } from '../components/ui/button';
 import { ErrorToast } from '../components/Toaster';
 import { errorText } from '../lib/errors';
@@ -90,9 +91,14 @@ export function Assistant() {
   const [question, setQuestion] = useState('');
   const [error, setError] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
+  const [images, setImages] = useState<ChatImage[]>([]);
+  const [pending, setPending] = useState(false);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const composerBusy = useRef(false);
   const bottom = useRef<HTMLDivElement>(null);
   const waiting = awaitingMessages(data?.sends ?? []);
   const task = data?.agent?.task;
+  const command = task?.command;
   const taskActive = task?.status === 'running' || task?.status === 'waiting' || task?.status === 'paused';
   const workspace = data?.agent?.workspace;
 
@@ -118,14 +124,38 @@ export function Assistant() {
     }
   };
   const ask = async (text: string) => {
-    if (!text.trim() || taskActive || data?.running || folderBusy) return;
-    const result = await call('assistant.ask', {
-      text,
-      ...(data?.agent ? { workspace: data.agent.workspace } : {}),
-    });
-    if (result) {
-      setQuestion('');
-      setPoll(1500);
+    if ((!text.trim() && !images.length) || taskActive || data?.running || folderBusy || composerBusy.current) return;
+    composerBusy.current = true;
+    setPending(true);
+    try {
+      const result = await call('assistant.ask', {
+        text,
+        ...(data?.agent ? { workspace: data.agent.workspace } : {}),
+        ...(images.length ? { images: images.map(image => ({ name: image.name, data: image.url.split(',', 2)[1] })) } : {}),
+      });
+      if (result) {
+        state.setData(result);
+        setQuestion('');
+        setImages([]);
+        setPoll(1500);
+      }
+    } finally {
+      composerBusy.current = false;
+      setPending(false);
+    }
+  };
+  const addImages = async (files: File[]) => {
+    if (!files.length || taskActive || data?.running || composerBusy.current) return;
+    composerBusy.current = true;
+    setPending(true);
+    setError('');
+    try {
+      setImages(await attachImages(images, files));
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      composerBusy.current = false;
+      setPending(false);
     }
   };
   const chooseFolder = async (clear = false) => {
@@ -142,6 +172,18 @@ export function Assistant() {
       setError(errorText(err));
     } finally {
       setFolderBusy(false);
+    }
+  };
+  const decideCommand = async (approved: boolean) => {
+    if (!task || !command || pending) return;
+    setPending(true);
+    try {
+      const result = await call('assistant.task_command', {
+        id: task.id, command_id: command.id, approved,
+      });
+      if (result) state.setData(result);
+    } finally {
+      setPending(false);
     }
   };
   if (!data) return <div className="screen">{state.error || 'Загрузка…'}</div>;
@@ -194,6 +236,11 @@ export function Assistant() {
                 <div key={index} className="assistant-msg user">
                   <div className="assistant-msg-bubble">
                     {block.text}
+                    {block.images?.map((name, imageIndex) => (
+                      <span key={imageIndex} className="assistant-message-folder helper">
+                        <ImagePlus size={13} aria-hidden="true" /> {name}
+                      </span>
+                    ))}
                     {block.workspace && (
                       <span className="assistant-message-folder helper" title={block.workspace}>
                         <FolderOpen size={13} aria-hidden="true" /> Папка {folderName(block.workspace)}
@@ -254,12 +301,12 @@ export function Assistant() {
                   <X size={14} />
                 </Button>
               )}
-              {task?.status === 'waiting' && (
+              {task?.status === 'waiting' && task.waiting_kind && (
                 <span className="helper" role="status">
                   Жду завершения {task.waiting_kind === 'outreach' ? 'рассылки' : 'поиска'} №{task.waiting_for}
                 </span>
               )}
-              {task?.status === 'paused' && (
+              {task?.status === 'paused' && !command && (
                 <Button type="button" variant="outline" onClick={() => void call('assistant.task_resume', { id: task.id })}>
                   <Play size={14} /> Продолжить
                 </Button>
@@ -272,6 +319,36 @@ export function Assistant() {
             </div>
           )}
           {task?.error && <p className="board-warning assistant-disclosure" role="status">{task.error}</p>}
+          {command && (
+            <section className="assistant-composer-info assistant-command" aria-label="Подтверждение команды">
+              <b>Команда в рабочей папке</b>
+              <small className="helper">{command.cwd}</small>
+              <pre dir="ltr">{command.command}</pre>
+              <div className="assistant-draft-actions">
+                <Button type="button" variant="outline" disabled={pending} onClick={() => void decideCommand(false)}>
+                  Отклонить
+                </Button>
+                <Button type="button" disabled={pending} onClick={() => void decideCommand(true)}>
+                  <Play size={14} /> Выполнить
+                </Button>
+              </div>
+            </section>
+          )}
+          {images.length > 0 && (
+            <div className="assistant-composer-info">
+              {images.map((image, index) => (
+                <div key={index} className="assistant-attachment">
+                  <img src={image.url} alt="" />
+                  <span title={image.name}>{image.name}</span>
+                  <Button
+                    icon type="button" variant="outline" disabled={pending}
+                    aria-label={`Убрать ${image.name}`}
+                    onClick={() => setImages(current => current.filter((_, i) => i !== index))}
+                  ><X size={14} /></Button>
+                </div>
+              ))}
+            </div>
+          )}
           <form
             className="assistant-ask"
             onSubmit={event => {
@@ -281,9 +358,23 @@ export function Assistant() {
           >
             <Button
               icon type="button" variant="outline" aria-label="Выбрать папку" title="Выбрать папку"
-              disabled={data.running || taskActive || folderBusy} onClick={() => void chooseFolder()}
+              disabled={data.running || taskActive || folderBusy || pending} onClick={() => void chooseFolder()}
             >
               <FolderOpen size={14} />
+            </Button>
+            <input
+              type="file" ref={imageInput} accept={IMAGE_ACCEPT} multiple hidden
+              onChange={event => {
+                void addImages(Array.from(event.target.files ?? []));
+                event.target.value = '';
+              }}
+            />
+            <Button
+              icon type="button" variant="outline" aria-label="Прикрепить изображение" title="Прикрепить изображение"
+              disabled={data.running || taskActive || pending}
+              onClick={() => imageInput.current?.click()}
+            >
+              <ImagePlus size={14} />
             </Button>
             <textarea
               rows={2}
@@ -291,6 +382,13 @@ export function Assistant() {
               value={question}
               disabled={taskActive && !data.running}
               onChange={event => setQuestion(event.target.value)}
+              onPaste={event => {
+                const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
+                if (files.length) {
+                  if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+                  void addImages(files);
+                }
+              }}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
@@ -298,12 +396,12 @@ export function Assistant() {
                 }
               }}
             />
-            {data.running || task?.status === 'waiting' ? (
+            {data.running || (task?.status === 'waiting' && !command) ? (
               <Button type="button" variant="outline" onClick={() => void call('assistant.stop')}>
                 <Square size={14} /> {taskActive ? 'Пауза' : 'Остановить'}
               </Button>
             ) : (
-              <Button type="submit" disabled={!question.trim() || taskActive || folderBusy}>
+              <Button type="submit" disabled={(!question.trim() && !images.length) || taskActive || folderBusy || pending}>
                 <Send size={14} /> Отправить
               </Button>
             )}

@@ -5521,6 +5521,44 @@ button:active:not(:disabled) {
 .assistant-composer-info span {
   overflow-wrap: anywhere;
 }
+.assistant-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(100%, 270px);
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.assistant-attachment img {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.assistant-attachment span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assistant-command {
+  display: grid;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.assistant-command :is(small, pre) {
+  overflow-wrap: anywhere;
+}
+.assistant-command pre {
+  max-height: 160px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
 .assistant-ask textarea {
   flex: 1;
   min-width: 0;

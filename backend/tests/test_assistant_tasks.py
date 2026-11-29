@@ -1,7 +1,9 @@
 """Task runs reuse the real conversation service and persist effects between steps."""
 
 import json
+import os
 import socket
+from hashlib import sha256
 
 import pytest
 from sqlalchemy import select
@@ -15,12 +17,131 @@ from artist_lead_finder.errors import UserError
 from artist_lead_finder.models import AssistantTask, AssistantTurn, SearchJob
 
 app = assistant_app
+PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR"
+    "1sAAAAASUVORK5CYII="
+)
 
 
 def joined(helper):
     helper.thread.join(10)
     assert not helper.running()
     return helper.state({})["agent"]["task"]
+
+
+def test_photo_reaches_the_model_and_stays_available_on_the_next_question(app):
+    helper, model = assistant(
+        app,
+        [reply(text("Вижу фото."), stop="end_turn"), reply(text("Вижу детали."), stop="end_turn")],
+    )
+    with pytest.raises(UserError, match="Поддерживаются изображения"):
+        helper.ask({"images": [{"name": "photo.png", "data": "aGVsbG8="}]})
+    helper.ask({"images": [{"name": "photo.png", "data": PNG}]})
+    assert joined(helper)["status"] == "done"
+    assert helper.state({})["items"][0] == {"kind": "user", "text": "", "images": ["photo.png"]}
+    image = model.requests[0]["messages"][-1]["content"][1]
+    assert image == {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": PNG},
+    }
+    helper.ask({"text": "Что там слева?"})
+    assert joined(helper)["status"] == "done"
+    assert image in model.requests[1]["messages"][0]["content"]
+    for request in model.requests:
+        assert "web_search" not in {spec["name"] for spec in request["tools"]}
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_command_waits_for_the_exact_user_decision_then_returns_output(app, approved):
+    _, _, root = app
+    made = root / "command-result.txt"
+    command = (
+        "Set-Content -LiteralPath command-result.txt -Value local-marker -NoNewline; "
+        "Write-Output probe-ok"
+        if os.name == "nt"
+        else "printf local-marker > command-result.txt; printf probe-ok"
+    )
+    helper, model = assistant(
+        app, [reply(tool("run_command", command=command)), reply(text("Готово."), stop="end_turn")]
+    )
+    helper.task_workspace({"path": str(root)})
+    helper.ask({"text": "Создай тестовый файл командой."})
+    task = joined(helper)
+    assert task["status"] == "waiting"
+    assert not made.exists()
+    assert helper.task_tick({}) == {"resumed": False}
+    assert task["command"]["command"] == command and task["command"]["cwd"] == str(root.resolve())
+    args = {"id": task["id"], "command_id": task["command"]["id"], "approved": approved}
+    with pytest.raises(UserError, match="устарела"):
+        helper.task_command({**args, "command_id": "wrong"})
+    helper.task_command(args)
+    assert joined(helper)["status"] == "done"
+    result = model.requests[1]["messages"][-1]["content"][0]
+    if approved:
+        output = json.loads(result["content"])
+        assert output["exit_code"] == 0 and output["output"].strip() == "probe-ok", output
+        assert made.read_text() == "local-marker"
+    else:
+        assert result["is_error"]
+        assert not made.exists()
+    with pytest.raises(UserError, match="устарела"):
+        helper.task_command(args)
+
+
+def test_agent_finds_edits_creates_and_checks_files_in_one_request(app):
+    _, _, root = app
+    folder = root / "project"
+    (folder / "src").mkdir(parents=True)
+    source = folder / "src" / "settings.toml"
+    original = b'\xef\xbb\xbfmode = "draft"\r\nkeep = true\r\n'
+    source.write_bytes(original)
+    helper, model = assistant(
+        app,
+        [
+            reply(tool("files_find", pattern="*.toml", contains="draft")),
+            reply(tool("file_read", path="src/settings.toml")),
+            reply(
+                tool(
+                    "file_edit", path="src/settings.toml", revision=sha256(original).hexdigest(),
+                    old_text='mode = "draft"\nkeep = true', new_text='mode = "ready"\nkeep = true',
+                )
+            ),
+            reply(tool("file_create", path="report.md", content="Готово\n")),
+            reply(tool("file_read", path="src/settings.toml")),
+            reply(text("Файл изменён и проверен."), stop="end_turn"),
+        ],
+    )
+    helper.task_workspace({"path": str(folder)})
+    helper.ask({"text": "Найди настройки, замени draft на ready и создай отчёт report.md."})
+    assert joined(helper)["status"] == "done"
+    details = json.loads(model.requests[1]["messages"][-1]["content"][0]["content"])
+    assert details["matches"] == [
+        {"path": "src/settings.toml", "line": 1, "text": 'mode = "draft"'}
+    ]
+    checked = json.loads(model.requests[-1]["messages"][-1]["content"][0]["content"])
+    assert checked["text"] == 'mode = "ready"\nkeep = true'
+    assert source.read_bytes() == original.replace(b"draft", b"ready")
+    assert (folder / "report.md").read_text(encoding="utf-8") == "Готово\n"
+    steps = [item["text"] for item in helper.state({})["items"] if item["kind"] == "tool"]
+    assert "Файл изменён: src/settings.toml" in steps and "Файл создан: report.md" in steps
+
+
+def test_file_writes_reject_stale_revisions_ambiguous_matches_and_overwrites(tmp_path):
+    workspace = TaskWorkspace(tmp_path.resolve())
+    workspace.create("script.py", "alpha\nalpha\n")
+    original = workspace.read("script.py")["revision"]
+    with pytest.raises(UserError, match="ровно один раз"):
+        workspace.edit("script.py", original, "alpha", "beta")
+    with pytest.raises(UserError, match="уже есть"):
+        workspace.create("script.py", "replace")
+
+    source = tmp_path / "script.py"
+    source.write_text("external edit", encoding="utf-8")
+    with pytest.raises(UserError, match="изменился"):
+        workspace.edit("script.py", original, "alpha", "beta")
+    assert source.read_text(encoding="utf-8") == "external edit"
+    with pytest.raises(UserError, match="относительно"):
+        workspace.create("../escape.txt", "outside")
 
 
 def test_pasting_audio_folder_scans_subfolders_and_reuses_it_in_chat(app):

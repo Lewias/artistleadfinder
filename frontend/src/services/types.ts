@@ -806,6 +806,7 @@ export interface CrmContact {
 export type CloudCategory = 'ARTIST' | 'PRODUCER' | 'MEDIA' | 'OTHER' | 'UNKNOWN';
 // ---------- Assistant ----------
 export interface AssistantItem {
+  images?: string[];
   kind: 'user' | 'assistant' | 'tool' | 'send';
   text: string;
   workspace?: string;
@@ -873,6 +874,7 @@ export interface AssistantState {
       error: string;
       waiting_for: number | null;
       waiting_kind: 'search' | 'outreach' | null;
+      command?: { id: string; cwd: string; command: string } | null;
     } | null;
   };
 }

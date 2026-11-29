@@ -1,7 +1,7 @@
 import type { AssistantItem } from '../../services/types';
 
 type ChatBlock =
-  | { kind: 'user'; text: string; workspace?: string }
+  | { kind: 'user'; text: string; workspace?: string; images?: string[] }
   | { kind: 'answer'; texts: string[]; steps: AssistantItem[]; sends: number[] };
 
 /** One answer per question: its texts, submitted messages and steps. */
@@ -13,6 +13,7 @@ export function chatBlocks(items: AssistantItem[]): ChatBlock[] {
         kind: 'user',
         text: item.text,
         ...(item.workspace ? { workspace: item.workspace } : {}),
+        ...(item.images?.length ? { images: item.images } : {}),
       });
       continue;
     }
