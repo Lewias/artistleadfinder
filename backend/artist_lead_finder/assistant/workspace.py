@@ -74,12 +74,14 @@ class TaskWorkspace:
                     {"path": entry.relative_to(self.root).as_posix(), "directory": entry.is_dir()}
                 )
         return {
+            "folder": self.root.name or self.root.anchor,
             "files": sorted(files, key=lambda item: item["path"].casefold())[:80],
             "truncated": len(files) > 80 or len(scanned) > 300,
         }
 
     def beats(self, *, cancelled, **filters) -> dict:
-        return scan_beats(self._path("."), cancelled=cancelled, **filters)
+        result = scan_beats(self._path("."), cancelled=cancelled, **filters)
+        return {"folder": self.root.name or self.root.anchor, **result}
 
     def _text(self, path, allowed) -> str:
         file = self._path(path)

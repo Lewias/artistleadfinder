@@ -5330,6 +5330,13 @@ button:active:not(:disabled) {
   overflow-wrap: anywhere;
   user-select: text;
 }
+.assistant-message-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  white-space: normal;
+}
 @keyframes assistant-in {
   from {
     opacity: 0;

@@ -808,6 +808,7 @@ export type CloudCategory = 'ARTIST' | 'PRODUCER' | 'MEDIA' | 'OTHER' | 'UNKNOWN
 export interface AssistantItem {
   kind: 'user' | 'assistant' | 'tool' | 'send';
   text: string;
+  workspace?: string;
   message_id?: number;
 }
 /** A message submitted from the current chat. */

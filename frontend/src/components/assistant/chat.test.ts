@@ -32,4 +32,10 @@ describe('chat blocks', () => {
       { kind: 'answer', texts: [], sends: [], steps: [{ kind: 'tool', text: 'Ищу в CRM' }] },
     ]);
   });
+
+  it('keeps each attached folder on its own question', () => {
+    const first = { kind: 'user', text: 'что в папке?', workspace: 'D:/Beats' } as const;
+    const second = { kind: 'user', text: 'а в этой?', workspace: 'D:/Demos' } as const;
+    expect(chatBlocks([first, second])).toEqual([first, second]);
+  });
 });

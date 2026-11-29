@@ -61,6 +61,38 @@ def test_pasting_audio_folder_scans_subfolders_and_reuses_it_in_chat(app):
     ]
 
 
+def test_selected_folder_stays_with_the_request_when_the_picker_changes(app):
+    _, _, root = app
+    old = root / "Downloads"
+    folder = root / "Beat Library"
+    old.mkdir()
+    (old / "voice.ogg").touch()
+    (folder / "Trap").mkdir(parents=True)
+    (folder / "Trap" / "Night.wav").touch()
+    helper, model = assistant(
+        app, [reply(tool("beat_catalog")), reply(text("Есть Night."), stop="end_turn")]
+    )
+    helper.call("assistant.task_workspace", {"path": str(old)})
+    helper.call("assistant.task_workspace", {"path": str(folder)})
+    question = "в этой папке биты"
+    with pytest.raises(UserError, match="Выбор папки изменился"):
+        helper.call("assistant.ask", {"text": question, "workspace": str(old.resolve())})
+    assert not helper.state({})["items"]
+    helper.call("assistant.ask", {"text": question, "workspace": str(folder.resolve())})
+    assert joined(helper)["status"] == "done"
+    prompt = model.requests[0]["messages"][-1]["content"]
+    assert question in prompt[0]["text"]
+    assert "подключена рабочая папка" in prompt[1]["text"]
+    result = json.loads(model.requests[1]["messages"][-1]["content"][0]["content"])
+    assert result["folder"] == "Beat Library"
+    assert [file["path"] for file in result["files"]] == ["Trap/Night.wav"]
+    state = helper.call("assistant.task_workspace", {"path": str(old)})
+    assert state["agent"]["workspace"] == str(old.resolve())
+    assert state["items"][0] == {
+        "kind": "user", "text": question, "workspace": str(folder.resolve())
+    }
+
+
 def test_beat_catalog_counts_all_files_and_paginates(tmp_path):
     folder = tmp_path / "Beats"
     folder.mkdir()

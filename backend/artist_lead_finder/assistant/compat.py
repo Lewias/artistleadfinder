@@ -236,7 +236,7 @@ class CompatClient:
             request["tools"] = to_functions(tools)
         headers = {
             "Content-Type": "application/json",
-            "User-Agent": "ArtistLeadFinder/0.13.1",
+            "User-Agent": "ArtistLeadFinder/0.13.2",
         }
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"

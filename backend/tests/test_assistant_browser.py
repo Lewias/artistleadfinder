@@ -21,9 +21,27 @@ PAGES = {
     "/": '<title>Home</title><a href="/direct/inbox/">Messages</a>',
     "/direct/inbox/": """
         <title>Inbox</title>
-        <div aria-label="Chats" style="height: 200px; overflow: auto">
-          <h1>Recent messages</h1><div style="height: 225px">Earlier chats</div>
+        <main></main>
+        <script>
+          setTimeout(async () => {
+            const response = await fetch('/direct/inbox-content/');
+            document.querySelector('main').innerHTML = await response.text();
+          }, 250);
+        </script>
+    """,
+    "/direct/inbox-content/": """
+        <div id="inbox-content" aria-hidden="true" aria-label="Chats"
+             style="height: 200px; overflow: auto">
+          <h1>Your messages</h1><div style="height: 225px">Earlier chats</div>
           <button role="option" onclick="location.href='/direct/t/218/'">Jay</button>
+        </div>
+        <div role="dialog" id="notification-prompt">
+          <h2>Включить уведомления</h2>
+          <button onclick="document.body.innerText = 'Notifications enabled'">Включить</button>
+          <button onclick="
+            document.querySelector('#inbox-content').removeAttribute('aria-hidden');
+            document.querySelector('#notification-prompt').remove();
+          ">Не сейчас</button>
         </div>
     """,
     "/direct/t/218/": """
@@ -41,14 +59,14 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
         app,
         [
             reply(tool("browser_profiles")),
-            reply(tool("browser_open", account="Studio", url=HOME)),
+            reply(tool("browser_open", account="lewias", url=HOME)),
         ],
-        authorize=lambda effect: effect["proposed_effect"]["tool"] == "browser_open_signed_in",
+        authorize=lambda _effect: False,
     )
     monkeypatch.setattr(
         helper,
         "_profiles",
-        lambda: [{"name": "Studio", "id": PROFILE}, {"name": "Other", "id": OTHER}],
+        lambda: [{"name": "lewias", "id": PROFILE}, {"name": "Other", "id": OTHER}],
     )
     fixed = model.messages.create
 
@@ -107,7 +125,7 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
         runtime.windows[PROFILE] = Window(browser, context, original)
         return True
 
-    helper.ask({"text": "Открой Direct профиля Studio и скажи, что хочет Jay."})
+    helper.ask({"text": "Собери свежие ответы из Direct lewias."})
     deadline = time.monotonic() + 8
     job = None
     while time.monotonic() < deadline and not job:
@@ -129,24 +147,35 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
     assert runtime.agent_tab.page.url.endswith("/direct/t/218/")
     names = [item["text"] for item in state["items"] if item["kind"] == "tool"]
     assert "Прокручиваю страницу" in names
+    [permission_check] = model.authorization_requests
+    effect = json.loads(permission_check["messages"][0]["content"][0]["text"])["proposed_effect"]
+    assert effect["tool"] == "instagram_reply"
 
 
-def test_public_chat_cannot_open_an_authenticated_profile(app, monkeypatch):
+def test_public_browser_uses_a_guest_tab(app, monkeypatch):
+    service, _, _ = app
     helper, model = assistant(
         app,
         [
-            reply(tool("browser_open", account="Studio", url=HOME)),
-            reply(text("Нужна просьба работать в профиле."), stop="end_turn"),
+            reply(tool("browser_open", url=HOME)),
+            reply(text("Открыл публичную страницу."), stop="end_turn"),
         ],
         authorize=lambda _effect: False,
     )
     monkeypatch.setattr(helper, "_profiles", lambda: [{"name": "Studio", "id": PROFILE}])
+
+    def browse(task, profile, action, params):
+        assert profile is None and action == "open" and params["url"] == HOME
+        return {"url": HOME}
+
+    monkeypatch.setattr(service.chromium, "agent_browse", browse)
     helper.ask({"text": "Найди инструкцию по Instagram."})
     helper.thread.join(10)
     assert not helper.running()
     assert helper.state({})["agent"]["task"]["status"] == "done"
     result = model.requests[-1]["messages"][-1]["content"][0]
-    assert result.get("is_error") and "полномочий" in result["content"]
+    assert not result.get("is_error")
+    assert model.authorization_requests == []
     assert not helper.shell_requests
 
 

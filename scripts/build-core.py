@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from desktop_runtime import install_desktop
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -59,7 +61,21 @@ def main() -> None:
     shared_key = os.environ.get("ALF_BUNDLED_OPENCODE_KEY", "").strip()
     if shared_key:
         private.mkdir(parents=True, exist_ok=True)
-        bundled.write_text("OPENCODE_KEY = " + repr(shared_key) + "\n", encoding="utf-8")
+        bundled.write_text(
+            "OPENCODE_KEY = " + repr(shared_key) + "\n", encoding="utf-8"
+        )
+    desktop = install_desktop()
+    desktop_files = []
+    if desktop:
+        desktop_files = [
+            "--add-binary",
+            f"{desktop}{os.pathsep}agent-desktop",
+            "--add-data",
+            f"{desktop.with_name('LICENSE')}{os.pathsep}agent-desktop",
+        ]
+        if sys.platform == "darwin":
+            helper = desktop.with_name("agent-desktop-macos-helper")
+            desktop_files.extend(["--add-binary", f"{helper}{os.pathsep}agent-desktop"])
     subprocess.run(
         [
             sys.executable,
@@ -72,8 +88,12 @@ def main() -> None:
             name,
             "--paths",
             "backend",
-            *(["--paths", str(private), "--hidden-import", "alf_bundled_provider"]
-              if bundled.is_file() else []),
+            *(
+                ["--paths", str(private), "--hidden-import", "alf_bundled_provider"]
+                if bundled.is_file()
+                else []
+            ),
+            *desktop_files,
             *(
                 ["--add-data", str(ssl_support) + os.pathsep + "."]
                 if ssl_support.is_file()

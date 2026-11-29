@@ -28,6 +28,7 @@ from ..errors import UserError
 from ..imessage.phones import normalize_recipient
 from ..models import (
     AssistantDraft,
+    AssistantTask,
     AssistantTurn,
     AssistantUsage,
     CrmContact,
@@ -43,6 +44,8 @@ from .beats import folder_from_message
 from .bundled_provider import GO_MODEL, GO_URL, key_for, shared_key
 from .compat import CompatClient, host_name, is_local
 from .compat import Transport as CompatTransport
+from .desktop import Desktop
+from .desktop import executable as desktop_executable
 from .dialogs import IMessageDialogs
 from .duty import Duty
 from .mac_send import DO_NOT_CONTACT, MacSend, Transport, in_thread
@@ -53,12 +56,15 @@ from .tasks import (
     AGENT_SYSTEM,
     AGENT_TOOLS,
     BROWSER_TOOLS,
+    DESKTOP_TOOLS,
     INSTAGRAM_READ,
     INSTAGRAM_REPLY,
     OUTREACH_TOOLS,
     PROFILE_LIST,
+    WORKSPACE_KEY,
     AgentTasks,
 )
+from .workspace import shared_folder
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +78,7 @@ CACHE_READ = 0.1
 CACHE_WRITE = 1.25
 MAX_QUESTION = 4000
 MAX_IMESSAGE = 2000
+MAX_AUTHORIZATION_TOKENS = 1024
 MESSAGE_PLACEHOLDER = re.compile(r"\{\{[^{}]+\}\}")
 NOTE_MARK = "🤖"
 CONVERSATION_KEY = "assistant_conversation"
@@ -323,9 +330,10 @@ previous_exchange — предыдущие видимые реплики, тол
 или названия файла, допустим уместный выбор в пределах запроса. При дословном тексте требуй
 совпадения. Для outreach_send_batch требуй явную отправку данному числу из списка «Рассылка».
 Обычный запуск кампании, подмена списка или настроек не заменяют персональную отправку.
-Для browser_open_signed_in разрешай указанный аккаунт или единственный подходящий аккаунт,
-если пользователь попросил открыть свой профиль или выполнить действие, требующее его сессии.
-Сопоставляй назначение страницы с запросом. Просмотр или анализ записей не разрешает их изменение.
+Для desktop_access разрешай чтение конкретного окна, явно нужного для поручения.
+Для desktop_action учитывай назначение элемента. Навигация к запрошенным данным допустима.
+Для отправки, удаления, покупки или изменения требуется явная просьба о соответствующем эффекте.
+Просмотр или анализ записей не разрешает их изменение.
 ID может обозначать найденную по запросу запись, если назначение и масштаб операции ясны."""
 
 
@@ -493,6 +501,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         self._discard_legacy_actions()
         self.thread: threading.Thread | None = None
         self.stopping = threading.Event()
+        self.desktop = Desktop()
         self._recover_agent()
         self.step = ""
         self.error = ""
@@ -662,11 +671,15 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
             if self.running():
                 raise UserError("Ассистент ещё работает над прошлой задачей.")
             self._agent_available()
+            with self.sessions() as session:
+                workspace = self._setting(session, WORKSPACE_KEY, None)
+            if "workspace" in params and params["workspace"] != workspace:
+                raise UserError("Выбор папки изменился. Проверьте папку у поля ввода.")
             self.stopping.clear()
             self.error = ""
             self.step = "Думаю"
             self.thread = threading.Thread(
-                target=self._run, args=(text,), name="assistant", daemon=True
+                target=self._run, args=(text, workspace), name="assistant", daemon=True
             )
             self.thread.start()
         return self.state({})
@@ -723,6 +736,8 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
 
     @staticmethod
     def _agent_specs():
+        if desktop_executable().is_file():
+            return [*AGENT_SPECS, *DESKTOP_TOOLS]
         return AGENT_SPECS
 
     @staticmethod
@@ -747,7 +762,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 raise UserError("Действие слишком объёмное для проверки. Разбейте его на части.")
             response = self._client(config, isolated=True).messages.create(
                 model=MODEL,
-                max_tokens=256,
+                max_tokens=MAX_AUTHORIZATION_TOKENS,
                 system=AUTHORIZATION_SYSTEM,
                 messages=[{"role": "user", "content": [{"type": "text", "text": body}]}],
             )
@@ -779,7 +794,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         self._record_usage(MODEL, response.usage)
         return response
 
-    def _run(self, text: str) -> None:
+    def _run(self, text: str, workspace: str | None) -> None:
         conversation = self.conversation()
         self.imessage_sends.clear()
         try:
@@ -789,11 +804,14 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
             # The date goes with the question, so the cached prefix stays the same.
             question = [{"type": "text", "text": f"[Сегодня {self.today().isoformat()}]\n{text}"}]
             beats_path = folder_from_message(text)
+            if beats_path is not None:
+                workspace = shared_folder(beats_path)
             question_id = self._save_turn(conversation, "user", question)
             task_id = self._begin_agent(
                 conversation,
                 question_id,
-                beats_path=beats_path,
+                workspace,
+                remember_workspace=beats_path is not None,
                 scan_beats=bool(beats_path and text.strip('"«»`') == beats_path),
             )
             self._run_agent(task_id, config, client)
@@ -1089,7 +1107,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                         submitted[block.get("tool_use_id")] = message_id
         return submitted
 
-    def _view(self, turns: list[AssistantTurn]) -> list[dict]:
+    def _view(self, turns: list[AssistantTurn], workspaces: dict[int, str]) -> list[dict]:
         """The chat's questions, answers, steps and sent-message cards."""
         submitted = self._submitted(turns)
         items = []
@@ -1101,7 +1119,10 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 kind = block.get("type")
                 if turn.role == "user" and kind == "text":
                     text = re.sub(r"^\[Сегодня [^\]]*\]\n", "", block.get("text") or "")
-                    items.append({"kind": "user", "text": text})
+                    item = {"kind": "user", "text": text}
+                    if folder := workspaces.get(turn.id):
+                        item["workspace"] = folder
+                    items.append(item)
                 elif turn.role == "assistant" and kind == "text" and block.get("text"):
                     items.append({"kind": "assistant", "text": block["text"]})
                 elif turn.role == "assistant" and kind == "tool_use":
@@ -1187,7 +1208,15 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                     .order_by(AssistantTurn.id)
                 )
             )
-            items = self._view(turns)
+            workspaces = dict(
+                session.execute(
+                    select(AssistantTask.first_turn_id, AssistantTask.workspace).where(
+                        AssistantTask.conversation == conversation,
+                        AssistantTask.workspace.is_not(None),
+                    )
+                ).all()
+            )
+            items = self._view(turns, workspaces)
             chat_sends = self._chat_sends(session, items)
             usage = self._usage(session)
             actions = self.actions_view(session)

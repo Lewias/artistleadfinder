@@ -35,5 +35,5 @@ export function useResource<T>(method: string, params: object = {}, poll = 0) {
       clearTimeout(timer);
     };
   }, [method, key, poll, revision]);
-  return { data, error, loading, refresh };
+  return { data, setData, error, loading, refresh };
 }

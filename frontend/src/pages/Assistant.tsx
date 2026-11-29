@@ -20,6 +20,10 @@ const SUGGESTIONS = [
   'Почему остановилась рассылка?',
 ];
 
+function folderName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
+
 /** The answer as Markdown; links stay text (the app window must not navigate away). */
 function Markdown({ text }: { text: string }) {
   return (
@@ -85,6 +89,7 @@ export function Assistant() {
   const data = state.data;
   const [question, setQuestion] = useState('');
   const [error, setError] = useState('');
+  const [folderBusy, setFolderBusy] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
   const waiting = awaitingMessages(data?.sends ?? []);
   const task = data?.agent?.task;
@@ -113,19 +118,30 @@ export function Assistant() {
     }
   };
   const ask = async (text: string) => {
-    if (!text.trim() || taskActive || data?.running) return;
-    const result = await call('assistant.ask', { text });
+    if (!text.trim() || taskActive || data?.running || folderBusy) return;
+    const result = await call('assistant.ask', {
+      text,
+      ...(data?.agent ? { workspace: data.agent.workspace } : {}),
+    });
     if (result) {
       setQuestion('');
       setPoll(1500);
     }
   };
-  const chooseFolder = async () => {
+  const chooseFolder = async (clear = false) => {
+    setFolderBusy(true);
     try {
-      const path = await open({ directory: true, multiple: false, title: 'Рабочая папка ассистента' });
-      if (typeof path === 'string') await call('assistant.task_workspace', { path });
+      const path = clear
+        ? null
+        : await open({ directory: true, multiple: false, title: 'Рабочая папка ассистента' });
+      if (clear || typeof path === 'string') {
+        const result = await call('assistant.task_workspace', { path });
+        if (result) state.setData(result);
+      }
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setFolderBusy(false);
     }
   };
   if (!data) return <div className="screen">{state.error || 'Загрузка…'}</div>;
@@ -176,7 +192,14 @@ export function Assistant() {
             {blocks.map((block, index) =>
               block.kind === 'user' ? (
                 <div key={index} className="assistant-msg user">
-                  <div className="assistant-msg-bubble">{block.text}</div>
+                  <div className="assistant-msg-bubble">
+                    {block.text}
+                    {block.workspace && (
+                      <span className="assistant-message-folder helper" title={block.workspace}>
+                        <FolderOpen size={13} aria-hidden="true" /> Папка {folderName(block.workspace)}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div key={index} className="assistant-msg">
@@ -220,13 +243,13 @@ export function Assistant() {
             <div className="assistant-composer-info">
               {workspace && (
                 <span className="helper" title={workspace}>
-                  {workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace}
+                  Папка {folderName(workspace)}
                 </span>
               )}
               {workspace && !taskActive && (
                 <Button
                   icon type="button" variant="outline" aria-label="Убрать доступ к папке"
-                  disabled={data.running} onClick={() => void call('assistant.task_workspace', { path: null })}
+                  disabled={data.running || folderBusy} onClick={() => void chooseFolder(true)}
                 >
                   <X size={14} />
                 </Button>
@@ -258,7 +281,7 @@ export function Assistant() {
           >
             <Button
               icon type="button" variant="outline" aria-label="Выбрать папку" title="Выбрать папку"
-              disabled={data.running || taskActive} onClick={() => void chooseFolder()}
+              disabled={data.running || taskActive || folderBusy} onClick={() => void chooseFolder()}
             >
               <FolderOpen size={14} />
             </Button>
@@ -280,7 +303,7 @@ export function Assistant() {
                 <Square size={14} /> {taskActive ? 'Пауза' : 'Остановить'}
               </Button>
             ) : (
-              <Button type="submit" disabled={!question.trim() || taskActive}>
+              <Button type="submit" disabled={!question.trim() || taskActive || folderBusy}>
                 <Send size={14} /> Отправить
               </Button>
             )}

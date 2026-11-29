@@ -125,6 +125,14 @@ READ_CONTROL = re.compile(
     re.I,
 )
 CHANGE_PATH = re.compile(r"(?:^|/)(?:logout|delete|edit|compose|publish|checkout)(?:/|$)", re.I)
+INBOX_HEADING = re.compile(
+    r"^(your messages|message requests|primary|ваши сообщения|запросы на переписку|основные)$",
+    re.I,
+)
+NOTIFICATION_PROMPT = re.compile(
+    r"^(turn on notifications|enable notifications|включи(?:ть|те) уведомления)\??$", re.I
+)
+NOT_NOW = re.compile(r"^(not now|не сейчас)$", re.I)
 WRITE_CONTROL = re.compile(
     r"^(?:send|post|publish|like|unlike|follow|unfollow|save|delete|remove|block|report|"
     r"share|edit|new message|create|submit|confirm|pay|отправить|опубликовать|"
@@ -213,7 +221,35 @@ class AgentTab:
             if response and response.status >= 400:
                 self._check()
                 raise UserError(f"Страница вернула HTTP {response.status}.")
+        if self._is_instagram_inbox(target):
+            self._check()
+            # Keep processing routed requests while the inbox loads after DOMContentLoaded.
+            inbox = self.page.get_by_text(INBOX_HEADING).or_(
+                self.page.locator('a[href*="/direct/t/"]')
+            )
+            try:
+                inbox.first.wait_for(state="visible", timeout=6500)
+            except BrowserTimeout:
+                pass
         return self.observe()
+
+    def _is_instagram_inbox(self, url):
+        parts = urlsplit(url)
+        return (
+            self.profile is not None
+            and parts.hostname in INSTAGRAM
+            and parts.path.rstrip("/") == "/direct/inbox"
+        )
+
+    def _dismiss_notification_prompt(self):
+        heading = self.page.get_by_text(NOTIFICATION_PROMPT)
+        dialog = self.page.get_by_role("dialog").filter(has=heading)
+        dismiss = dialog.get_by_role("button", name=NOT_NOW)
+        if dismiss.count() == 1 and dismiss.is_visible():
+            try:
+                dismiss.click(timeout=1500)
+            except BrowserTimeout:
+                pass
 
     def _can_click(self, item):
         if item["disabled"] or item["in_form"] or WRITE_CONTROL.match(item["name"]):
@@ -234,6 +270,8 @@ class AgentTab:
     def observe(self):
         self._check()
         self._target_url(self.page.url)
+        if self._is_instagram_inbox(self.page.url):
+            self._dismiss_notification_prompt()
         result = self.page.evaluate(SNAPSHOT, [ELEMENTS, AREAS])
         self.refs.clear()
         self.observed_url = self.page.url
