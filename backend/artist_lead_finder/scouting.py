@@ -6,6 +6,7 @@ browser queue and keeps evidence-based service recommendations (assess).
 
 import logging
 import re
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
@@ -505,21 +506,8 @@ class ScoutService:
     def sources(self, values=None):
         """Legacy list API: replace the enabled set with `values`, return enabled URLs."""
         if values is not None:
-            if not isinstance(values, list) or not 1 <= len(values) <= 500:
-                raise UserError("Добавьте от 1 до 500 Instagram-источников.")
-            urls = list(dict.fromkeys(profile_url(value) for value in values))
             with self.sessions.begin() as session:
-                for source in session.scalars(select(ScoutSource)):
-                    source.enabled = source.url in urls
-                now = utcnow()
-                for index, url in enumerate(urls):
-                    row = session.get(ScoutSource, url)
-                    if row is None:
-                        session.add(
-                            ScoutSource(url=url, added_at=now + timedelta(microseconds=index))
-                        )
-                    else:
-                        row.enabled = True
+                self._replace_enabled_sources(session, values)
         with self.sessions() as session:
             return list(
                 session.scalars(
@@ -529,29 +517,58 @@ class ScoutService:
                 )
             )
 
+    @staticmethod
+    def _replace_enabled_sources(session, values) -> list[str]:
+        if not isinstance(values, list) or not 1 <= len(values) <= 500:
+            raise UserError("Добавьте от 1 до 500 Instagram-источников.")
+        urls = list(dict.fromkeys(profile_url(value) for value in values))
+        known = {source.url: source for source in session.scalars(select(ScoutSource))}
+        enabled = set(urls)
+        for source in known.values():
+            source.enabled = source.url in enabled
+        now = utcnow()
+        for index, url in enumerate(urls):
+            if url not in known:
+                session.add(ScoutSource(url=url, added_at=now + timedelta(microseconds=index)))
+        return urls
+
     def source_rows(self, params=None) -> list[dict]:
+        scout = self.scout_settings()
+        hours = scout.scout_source_cooldown_hours if scout.scout_skip_recent_sources else 0
+        now = utcnow()
         with self.sessions() as session:
-            return [
-                {
-                    "url": row.url,
-                    "username": row.url.rstrip("/").split("/")[-1],
-                    "enabled": row.enabled,
-                    "last_scanned_at": aware(row.last_scanned_at).isoformat()
-                    if row.last_scanned_at
-                    else None,
-                    "status": row.status,
-                    "leads_found": row.leads_found,
-                    "candidates_found": row.candidates_found,
-                    "profiles_resolved": row.profiles_resolved,
-                    "profiles_skipped": row.profiles_skipped,
-                    "errors_count": row.errors_count,
-                    "found_as": row.found_as,
-                    "found_via": row.found_via,
-                }
-                for row in session.scalars(
-                    select(ScoutSource).order_by(ScoutSource.added_at, ScoutSource.url)
+            reserved = memory.reserved_sources(session)
+            result = []
+            rows = session.scalars(
+                select(ScoutSource).order_by(ScoutSource.added_at, ScoutSource.url)
+            )
+            for row in rows:
+                availability = memory.source_availability(row, reserved, hours, now)
+                until = memory.cooldown_until(row, hours) if availability == "cooldown" else None
+                status = row.status
+                if status in {"queued", "scanning"} and row.url not in reserved:
+                    status = "stopped"
+                result.append(
+                    {
+                        "url": row.url,
+                        "username": row.url.rstrip("/").split("/")[-1],
+                        "enabled": row.enabled,
+                        "last_scanned_at": aware(row.last_scanned_at).isoformat()
+                        if row.last_scanned_at
+                        else None,
+                        "status": status,
+                        "availability": availability,
+                        "available_at": until.isoformat() if until else None,
+                        "leads_found": row.leads_found,
+                        "candidates_found": row.candidates_found,
+                        "profiles_resolved": row.profiles_resolved,
+                        "profiles_skipped": row.profiles_skipped,
+                        "errors_count": row.errors_count,
+                        "found_as": row.found_as,
+                        "found_via": row.found_via,
+                    }
                 )
-            ]
+            return result
 
     def add_sources(self, params) -> list[dict]:
         values = params.get("values")
@@ -604,85 +621,96 @@ class ScoutService:
         from .instagram_warmup import warming_profiles
 
         profile = params["profile_id"]
-        with self.sessions() as session:
-            if profile in warming_profiles(session):
-                raise UserError("В аккаунте идёт прогрев. Сначала остановите его.")
         scout = self.scout_settings()
         explicit = params.get("sources")
-        cooling: list[str] = []
-        if explicit:
-            # Explicit list (legacy callers, smoke tests): no rotation or cooldown, given order.
-            self.sources(explicit)
-            picked = list(dict.fromkeys(profile_url(value) for value in explicit))
-        else:
-            with self.sessions.begin() as session:
+        with self.sessions.begin() as session:
+            # Select and reserve sources with the queue in one serialized write transaction.
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            if profile in warming_profiles(session):
+                raise UserError("В аккаунте идёт прогрев. Сначала остановите его.")
+            reserved = memory.reserved_sources(session)
+            cooling = []
+            if explicit:
+                # The legacy explicit list can share a source. Rotation uses reservations below.
+                picked = self._replace_enabled_sources(session, explicit)
+            else:
                 picked, cooling = memory.pick_sources(
                     session,
                     scout.scout_sources_per_run,
                     scout.scout_source_cooldown_hours,
                     scout.scout_skip_recent_sources,
                     scout.scout_rotate_sources,
+                    reserved=reserved,
                 )
-            if not picked:
-                raise UserError(
-                    "Нет свободных источников для запуска: добавьте и включите источники"
-                    + (", дождитесь конца кулдауна" if cooling else "")
-                    + " или дождитесь, пока другие аккаунты закончат свои."
-                )
-        tasks, notices = [], []
-        with self.sessions() as session:
+                if not picked:
+                    raise self._source_selection_error(session, scout, reserved)
+            tasks, notices = [], []
             for url in picked:
                 ctx = self._context(session, scout, profile, url, set())
                 added, messages = initial_tasks(url, ctx)
                 tasks += added
                 notices += [message for message in messages if message not in notices]
-        if not tasks:
-            raise UserError("Включите хотя бы один доступный метод поиска в настройках Scout.")
-        if cooling:
-            notices.append(f"Пропущены по кулдауну: {len(cooling)} источник(ов).")
-        if profile != GUEST_ID:
-            with self.sessions.begin() as session:
+            if not tasks:
+                raise UserError("Включите хотя бы один доступный метод поиска в настройках Scout.")
+            if cooling:
+                notices.append(f"Пропущены по кулдауну: {len(cooling)} источник(ов).")
+            if profile != GUEST_ID:
                 account = session.get(ScoutAccount, profile)
                 if account is None:
                     session.add(ScoutAccount(profile_id=profile))
                 elif account.found >= account.target:
                     raise UserError("Цель достигнута. Увеличьте цель или сбросьте счётчик.")
-        created = self.capture.start(
-            {"urls": picked, "profile_id": profile, "name": "Lead Scout"},
-            settings,
-        )
-        with self.sessions.begin() as session:
-            queue = session.get(BrowserQueue, created["id"])
-            queue.urls = [task["url"] for task in tasks]
-            session.add(
-                ScoutRun(
-                    job_id=created["id"],
-                    tasks=tasks,
-                    notices=notices[-30:],
-                    # Rotation runs rewind the source cursor when they stop early.
-                    stats={
-                        **empty_stats(picked),
-                        "rotation": not explicit and scout.scout_rotate_sources,
-                    },
-                )
+            queue = self.capture.create_queue(
+                session, {"urls": picked, "profile_id": profile, "name": "Lead Scout"}, settings
             )
+            job_id = queue.job_id
+            queue.urls = [task["url"] for task in tasks]
+            run = ScoutRun(
+                job_id=job_id,
+                tasks=tasks,
+                notices=notices[-30:],
+                # Rotation runs rewind the source cursor when they stop early.
+                stats={
+                    **empty_stats(picked),
+                    "rotation": not explicit and scout.scout_rotate_sources,
+                },
+            )
+            session.add(run)
             # A profile check run starts with a profile step: filters and phase come first.
             session.flush()
-            self._prepare_profile(session, session.get(ScoutRun, created["id"]), queue)
+            self._prepare_profile(session, run, queue)
             for url in picked:
                 source = session.get(ScoutSource, url)
-                if source is not None:
+                if source is not None and url not in reserved:
                     source.status = "queued"
             events.prune(session)
             events.emit(
                 session,
-                created["id"],
+                job_id,
                 "scout:run-started",
                 profile_id=profile,
                 sources=[source_name(url) for url in picked],
                 methods=scout.scout_methods,
             )
-        return created
+        return {"id": job_id}
+
+    @staticmethod
+    def _source_selection_error(session, scout, reserved) -> UserError:
+        sources = memory.enabled_sources(session)
+        if not sources:
+            return UserError("Нет включённых источников. Включите их в «Статистике источников».")
+        hours = scout.scout_source_cooldown_hours if scout.scout_skip_recent_sources else 0
+        now = utcnow()
+        counts = Counter(
+            memory.source_availability(source, reserved, hours, now) for source in sources
+        )
+        reasons = {
+            "busy": "Занято запусками",
+            "cooldown": "Ждут окончания кулдауна",
+            "rate_limited": "С ограничением Instagram",
+        }
+        details = [f"{label} — {counts[key]}" for key, label in reasons.items() if counts[key]]
+        return UserError("Нет свободных источников для запуска. " + ". ".join(details) + ".")
 
     def state(self, job_id):
         result = self.capture.state(job_id)
@@ -1673,6 +1701,7 @@ class ScoutService:
 
     def advance(self, job_id, additions=None, notice=None, found=False):
         with self.sessions.begin() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             self._advance(session, job_id, additions, notice, found)
 
     def _advance(self, session, job_id, additions=None, notice=None, found=False):
@@ -1683,6 +1712,8 @@ class ScoutService:
             session.get(SearchJob, job_id),
             session.get(ScoutRun, job_id),
         )
+        if not (queue and job and run) or job.status != "running" or job.stage == "interrupted":
+            return
         account = session.get(ScoutAccount, queue.profile_id)
         pacing = self.pacing()
         done = run.tasks[queue.cursor]
@@ -1707,10 +1738,15 @@ class ScoutService:
             run.backlog,
             pull=not run_limited,
         )
-        if run_limited and any(t["kind"] == "profile" for t in remaining):
-            skipped = sum(t["kind"] == "profile" for t in remaining)
+        if run_limited and (skipped := [t for t in remaining if t["kind"] == "profile"]):
+            stats = dict(run.stats or {})
+            deferred = set(stats.get("sources_deferred") or [])
+            deferred.update(task["source"] for task in skipped if task.get("source"))
+            run.stats = {**stats, "sources_deferred": sorted(deferred)}
             remaining = [t for t in remaining if t["kind"] != "profile"]
-            notices.append(f"Достигнут лимит {limit} профилей за запуск; не проверено: {skipped}.")
+            notices.append(
+                f"Достигнут лимит {limit} профилей за запуск; не проверено: {len(skipped)}."
+            )
         goal = bool(account and account.found >= account.target)
         if goal:
             remaining = []
@@ -1736,13 +1772,11 @@ class ScoutService:
             for notice in notices:
                 log.info("scout_notice", extra={"job_id": job_id, "detail": notice})
         stats = {**empty_stats([]), **(run.stats or {})}
-        if goal:
-            # Sources this run did not finish stay for the next one, not in cooldown.
-            self._stop_sources(session, stats, "stopped")
-        else:
+        if not goal:
             self._track_sources(session, job_id, run, stats, remaining)
         run.stats = stats
         if queue.cursor >= len(queue.urls):
+            self._stop_sources(session, job_id, stats, "stopped")
             job.status, job.stage, job.completed_at = "completed", "completed", utcnow()
             events.emit(
                 session,
@@ -1792,7 +1826,7 @@ class ScoutService:
             events.emit(session, job_id, "scout:source-started", source=source_name(upcoming))
         pending = {t.get("source") for t in remaining} | {
             item.get("source") for item in run.backlog
-        }
+        } | set(stats.get("sources_deferred") or [])
         for url in stats["sources"]:
             if url in stats["sources_done"] or url in pending:
                 continue
@@ -1812,7 +1846,7 @@ class ScoutService:
                 leads_found=found,
             )
 
-    def on_control(self, job_id: int, action: str) -> None:
+    def on_control(self, session, job_id: int, action: str) -> None:
         """Events, source statuses and the source cursor for pause/resume/cancel.
 
         Pause and cancel are cooperative: the queue status changes at once, a profile
@@ -1821,32 +1855,33 @@ class ScoutService:
         its cursor. Cancel keeps every saved lead, the processed memory and the source
         cursor (rewound to the first unfinished source).
         """
-        with self.sessions.begin() as session:
-            run = session.get(ScoutRun, job_id)
-            if run is None:
-                return
-            if action == "pause":
-                events.emit(session, job_id, "scout:paused")
-            elif action == "resume":
-                events.emit(session, job_id, "scout:resumed")
-            elif action == "cancel":
-                stats = {**empty_stats([]), **(run.stats or {})}
-                self._stop_sources(session, stats, "stopped")
-                events.emit(
-                    session,
-                    job_id,
-                    "scout:cancelled",
-                    **{key: stats[key] for key in leads.RUN_COUNTERS},
-                    skips=stats.get("skips") or {},
-                )
+        run = session.get(ScoutRun, job_id)
+        if run is None:
+            return
+        if action == "pause":
+            events.emit(session, job_id, "scout:paused")
+        elif action == "resume":
+            events.emit(session, job_id, "scout:resumed")
+        elif action == "cancel":
+            stats = {**empty_stats([]), **(run.stats or {})}
+            self._stop_sources(session, job_id, stats, "stopped")
+            events.emit(
+                session,
+                job_id,
+                "scout:cancelled",
+                **{key: stats[key] for key in leads.RUN_COUNTERS},
+                skips=stats.get("skips") or {},
+            )
 
     @staticmethod
-    def _stop_sources(session, stats: dict, status: str) -> None:
-        for url in stats["sources"]:
+    def _stop_sources(session, job_id: int, stats: dict, status: str) -> None:
+        unfinished = set(stats["sources"]) - set(stats["sources_done"])
+        reserved = memory.reserved_sources(session, except_job=job_id) if unfinished else set()
+        for url in unfinished - reserved:
             row = session.get(ScoutSource, url)
-            if row is not None and url not in stats["sources_done"]:
+            if row is not None:
                 row.status = status
-        if stats.get("rotation"):
+        if unfinished and stats.get("rotation"):
             memory.rewind_cursor(session, stats["sources"], stats["sources_done"])
 
     def recover_interrupted(self) -> int:
@@ -1865,7 +1900,7 @@ class ScoutService:
                 stats = {**empty_stats([]), **(run.stats or {})}
                 if stats.get("recovered"):
                     continue
-                self._stop_sources(session, stats, "interrupted")
+                self._stop_sources(session, job.id, stats, "interrupted")
                 run.stats = {**stats, "recovered": True, "current_profile": None}
                 events.emit(
                     session,
@@ -1876,6 +1911,7 @@ class ScoutService:
                     details="Приложение закрылось во время поиска.",
                 )
                 recovered += 1
+            memory.release_orphaned_sources(session)
         return recovered
 
     def on_error(self, job_id: int, reason: str) -> bool:
@@ -2029,10 +2065,18 @@ class ScoutService:
         return result
 
     def skip(self, job_id):
-        state = self.state(job_id)
-        if not state.get("scout") or state["status"] != "paused" or state["stage"] == "interrupted":
-            raise UserError("Можно пропустить шаг только в приостановленном поиске.")
-        self.advance(job_id, notice="Пропущено пользователем: " + state["url"])
-        if self.state(job_id)["status"] == "paused":
-            self.capture.control(job_id, "resume")
+        with self.sessions.begin() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            job = session.get(SearchJob, job_id)
+            queue = session.get(BrowserQueue, job_id)
+            if (
+                not job or not queue or not session.get(ScoutRun, job_id)
+                or job.status != "paused" or job.stage == "interrupted"
+                or queue.cursor >= len(queue.urls)
+            ):
+                raise UserError("Можно пропустить шаг только в приостановленном поиске.")
+            self.capture.control_queue(session, job_id, "resume")
+            self._advance(
+                session, job_id, notice="Пропущено пользователем: " + queue.urls[queue.cursor]
+            )
         return {"ok": True}

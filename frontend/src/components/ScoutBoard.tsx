@@ -22,7 +22,7 @@ import { Menu } from './Menu';
 import { Modal } from './Modal';
 import { parseScoutSources, sourceEntries, sourceHandle } from './scoutSources';
 import { SourceTable } from './ScoutSourceTable';
-import { foundAsLabels, sourceStatusLabels } from './scoutStatus';
+import { foundAsLabels, sourceStatusLabel } from './scoutStatus';
 import { WorkSettingsModal } from './WorkSettings';
 import { controlScout, errorText, scoutActive, scoutRunsLabel, startScout } from './accountRuns';
 
@@ -39,8 +39,7 @@ const tone = (row: ScoutSourceRow) =>
 
 const chipTitle = (row: ScoutSourceRow) =>
   [
-    sourceStatusLabels[row.status] || row.status,
-    row.enabled ? null : 'выключен',
+    sourceStatusLabel(row),
     row.found_as
       ? `добавлен парсером (${foundAsLabels[row.found_as] || row.found_as}${
           row.found_via ? `, найден у @${row.found_via}` : ''

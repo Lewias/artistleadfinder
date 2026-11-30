@@ -302,6 +302,23 @@ def test_closed_window_pauses_instead_of_skipping_sources(service):
         assert session.get(ScoutSource, SOURCE).last_scanned_at is None
 
 
+def test_deleting_a_profile_stops_its_queue_and_releases_its_sources(service, monkeypatch):
+    monkeypatch.setattr(
+        "artist_lead_finder.browser_sessions.protect", lambda data, decrypt=False: data
+    )
+    profile = service.call("browser.create", {"name": "Temporary profile"})["id"]
+    job = service.call("scout.start_internal", {"sources": [SOURCE], "profile_id": profile})["id"]
+    service.call("jobs.control", {"id": job, "action": "pause"})
+    service.call("browser.delete", {"id": profile})
+    assert service.call("capture.state", {"id": job})["status"] == "cancelled"
+    [row] = service.call("scout.source_list", {})
+    assert (row["status"], row["availability"], row["last_scanned_at"]) == (
+        "stopped", "ready", None,
+    )
+    following = service.call("scout.start_internal", {"profile_id": SECOND})["id"]
+    assert service.call("capture.state", {"id": following})["url"] == SOURCE
+
+
 def test_memory_reset_keeps_leads_and_forgets_the_rest(service):
     service.call("scout.account_target", {"profile_id": ACCOUNT, "target": 1})
     job = service.call("scout.start_internal", {"sources": [SOURCE], "profile_id": ACCOUNT})["id"]

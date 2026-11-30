@@ -105,6 +105,10 @@ def test_run_limit_state_wait_and_rate_limit_via_service(tmp_path):
     state = service.call("capture.state", {"id": job})
     assert state["status"] == "completed"
     assert "Достигнут лимит 2 профилей за запуск; не проверено: 2." in state["notices"]
+    [source] = service.call("scout.source_list", {})
+    assert (source["status"], source["availability"], source["last_scanned_at"]) == (
+        "stopped", "ready", None,
+    )
 
     job = service.call("scout.start_internal", {"sources": [SOURCE], "profile_id": "0" * 32})["id"]
     service.call("capture.error_internal", {"id": job, "reason": "rate_limited"})

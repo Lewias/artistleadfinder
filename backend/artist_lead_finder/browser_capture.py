@@ -161,11 +161,15 @@ class BrowserCaptureService:
         self.sessions = sessions
 
     def start(self, params: dict, settings: dict) -> dict:
+        with self.sessions.begin() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            return {"id": self.create_queue(session, params, settings).job_id}
+
+    def create_queue(self, session, params: dict, settings: dict) -> BrowserQueue:
         from .instagram_warmup import warming_profiles
 
-        with self.sessions() as session:
-            if params.get("profile_id") in warming_profiles(session):
-                raise UserError("В аккаунте идёт прогрев. Сначала остановите его.")
+        if params.get("profile_id") in warming_profiles(session):
+            raise UserError("В аккаунте идёт прогрев. Сначала остановите его.")
         values = params["urls"]
         if not isinstance(values, list) or not 1 <= len(values) <= 100:
             raise ValueError("Use between 1 and 100 links")
@@ -187,33 +191,31 @@ class BrowserCaptureService:
                 )
             },
         )
-        with self.sessions.begin() as session:
-            # One queue per browser profile; different accounts may run in parallel.
-            active = session.scalar(
-                select(SearchJob.id)
-                .join(BrowserQueue)
-                .where(
-                    BrowserQueue.profile_id == profile,
-                    SearchJob.status.in_(["running", "paused"]),
-                    SearchJob.stage != "interrupted",
-                )
+        # Only one open queue can own a browser profile.
+        active = session.scalar(
+            select(SearchJob.id)
+            .join(BrowserQueue)
+            .where(
+                BrowserQueue.profile_id == profile,
+                SearchJob.status.in_(["running", "paused"]),
+                SearchJob.stage != "interrupted",
             )
-            if active:
-                raise UserError("Для этого профиля уже идёт поиск. Остановите или завершите его.")
-            job = SearchJob(
-                **config.model_dump(),
-                status="running",
-                stage="browser_loading",
-                started_at=utcnow(),
-            )
-            session.add(job)
-            session.flush()
-            session.add(
-                BrowserQueue(
-                    job_id=job.id, profile_id=profile, urls=urls, weights=settings["weights"]
-                )
-            )
-            return {"id": job.id}
+        )
+        if active:
+            raise UserError("Для этого профиля уже идёт поиск. Остановите или завершите его.")
+        job = SearchJob(
+            **config.model_dump(),
+            status="running",
+            stage="browser_loading",
+            started_at=utcnow(),
+        )
+        session.add(job)
+        session.flush()
+        queue = BrowserQueue(
+            job_id=job.id, profile_id=profile, urls=urls, weights=settings["weights"]
+        )
+        session.add(queue)
+        return queue
 
     def state(self, job_id: int) -> dict:
         with self.sessions() as session:
@@ -240,17 +242,21 @@ class BrowserCaptureService:
 
     def control(self, job_id: int, action: str):
         with self.sessions.begin() as session:
-            job = session.get(SearchJob, job_id)
-            if not job or job.status not in {"running", "paused"}:
-                raise ValueError("Queue already finished")
-            if action not in {"pause", "cancel", "resume"}:
-                raise ValueError("Unknown action")
-            # Restarted workers are not silently recreated by a generic UI control.
-            if job.stage == "interrupted" and action == "resume":
-                raise ValueError("Create a new queue after restart")
-            job.status = {"pause": "paused", "resume": "running", "cancel": "cancelled"}[action]
-            if action == "cancel":
-                job.completed_at = utcnow()
+            self.control_queue(session, job_id, action)
+
+    @staticmethod
+    def control_queue(session, job_id: int, action: str):
+        job = session.get(SearchJob, job_id)
+        if not job or job.status not in {"running", "paused"}:
+            raise ValueError("Queue already finished")
+        if action not in {"pause", "cancel", "resume"}:
+            raise ValueError("Unknown action")
+        # Restarted workers are not silently recreated by a generic UI control.
+        if job.stage == "interrupted" and action == "resume":
+            raise ValueError("Create a new queue after restart")
+        job.status = {"pause": "paused", "resume": "running", "cancel": "cancelled"}[action]
+        if action == "cancel":
+            job.completed_at = utcnow()
 
     def stop_with_error(self, job_id: int, message: str):
         messages = {

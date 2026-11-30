@@ -1,9 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 
 import pytest
 from sqlalchemy import select
 
 from artist_lead_finder.database import open_database
+from artist_lead_finder.errors import UserError
 from artist_lead_finder.lead_scout import memory
 from artist_lead_finder.lead_scout.candidates import ScoutCandidate, clean_username
 from artist_lead_finder.lead_scout.classification import AIClassificationResult, AITransientError
@@ -14,6 +17,7 @@ from artist_lead_finder.models import (
     LeadScoutProfile,
     ScoutProcessedPost,
     ScoutProcessedProfile,
+    ScoutRun,
     ScoutSource,
     utcnow,
 )
@@ -70,6 +74,90 @@ def test_source_rotation_and_cooldown(tmp_path):
         assert [url.split("/")[-2] for url in picked] == ["a", "b"]
         assert memory.state_get(session, "source_cursor") == 5
     engine.dispose()
+
+
+def test_start_releases_sources_left_scanning_without_a_run(scout):
+    service, sessions = scout
+    pending = "https://www.instagram.com/pending/"
+    owned = "https://www.instagram.com/owned/"
+    recent = "https://www.instagram.com/recent/"
+    limited = "https://www.instagram.com/limited/"
+    service.call(
+        "settings.save",
+        {
+            "scout_methods": ["posts"],
+            "scout_sources_per_run": 5,
+            "scout_skip_recent_sources": True,
+            "scout_source_cooldown_hours": 24,
+        },
+    )
+    service.call("scout.source_add", {"values": [owned]})
+    active = service.call("scout.start_internal", {"profile_id": "b" * 32})["id"]
+    service.call("jobs.control", {"id": active, "action": "pause"})
+    service.call("scout.source_add", {"values": [SOURCE, pending, recent, limited]})
+    with sessions.begin() as session:
+        orphan = session.get(ScoutSource, SOURCE)
+        orphan.status, orphan.leads_found = "scanning", 14
+        session.get(ScoutSource, pending).status = "queued"
+        session.get(ScoutSource, owned).status = "scanning"
+        scanned = session.get(ScoutSource, recent)
+        scanned.status, scanned.last_scanned_at = "done", utcnow() - timedelta(hours=13)
+        session.get(ScoutSource, limited).status = "rate_limited"
+
+    rows = {row["url"]: row for row in service.call("scout.source_list", {})}
+    assert (rows[SOURCE]["status"], rows[SOURCE]["availability"]) == ("stopped", "ready")
+    assert rows[owned]["availability"] == "busy"
+    assert rows[recent]["availability"] == "cooldown" and rows[recent]["available_at"]
+    assert rows[limited]["availability"] == "rate_limited"
+    job = service.call("scout.start_internal", {"profile_id": ACCOUNT})["id"]
+    with sessions() as session:
+        assert session.get(ScoutRun, job).stats["sources"] == [SOURCE, pending]
+        orphan = session.get(ScoutSource, SOURCE)
+        assert (orphan.status, orphan.leads_found, orphan.last_scanned_at) == ("queued", 14, None)
+        assert session.get(ScoutSource, owned).status == "scanning"
+        assert session.get(ScoutSource, recent).status == "done"
+        assert session.get(ScoutSource, limited).status == "rate_limited"
+
+
+def test_concurrent_starts_can_only_reserve_the_source_once(scout):
+    service, sessions = scout
+    service.call("scout.source_add", {"values": [SOURCE]})
+    together = Barrier(2, timeout=15)
+
+    def start(profile):
+        together.wait()
+        try:
+            return service.call("scout.start_internal", {"profile_id": profile})["id"]
+        except UserError as error:
+            assert "Занято запусками — 1" in str(error)
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(start, [ACCOUNT, "b" * 32]))
+    assert sum(job is not None for job in results) == 1
+    with sessions() as session:
+        runs = list(session.scalars(select(ScoutRun)))
+        assert len(runs) == 1 and runs[0].stats["sources"] == [SOURCE]
+
+
+def test_failed_queue_setup_does_not_consume_the_rotation_cursor(scout, monkeypatch):
+    service, sessions = scout
+    service.call("scout.source_add", {"values": [SOURCE, "https://www.instagram.com/beatsdaily/"]})
+    service.call("settings.save", {"scout_sources_per_run": 1})
+
+    def fail_setup(*args):
+        raise RuntimeError("fixture setup failed")
+
+    with monkeypatch.context() as fixture:
+        fixture.setattr(service.scout, "_prepare_profile", fail_setup)
+        with pytest.raises(RuntimeError, match="fixture setup failed"):
+            service.call("scout.start_internal", {"profile_id": ACCOUNT})
+    with sessions() as session:
+        assert list(session.scalars(select(ScoutRun))) == []
+        assert memory.state_get(session, "source_cursor") is None
+        assert session.get(ScoutSource, SOURCE).status == "new"
+    job = service.call("scout.start_internal", {"profile_id": ACCOUNT})["id"]
+    assert service.call("capture.state", {"id": job})["url"] == SOURCE
 
 
 def test_settings_of_an_older_version_still_save(scout):

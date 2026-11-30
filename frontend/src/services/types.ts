@@ -254,6 +254,8 @@ export interface ScoutSourceRow {
   enabled: boolean;
   last_scanned_at: string | null;
   status: string;
+  availability?: 'ready' | 'busy' | 'cooldown' | 'rate_limited' | 'disabled';
+  available_at?: string | null;
   leads_found: number;
   candidates_found?: number;
   profiles_resolved?: number;

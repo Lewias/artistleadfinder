@@ -103,10 +103,13 @@ def skip_list(session, source: str, kind: str, max_failures: int, limit: int = 2
 
 
 def in_cooldown(source: ScoutSource, hours: int, now: datetime | None = None) -> bool:
+    until = cooldown_until(source, hours)
+    return until is not None and until > (now or utcnow())
+
+
+def cooldown_until(source: ScoutSource, hours: int) -> datetime | None:
     last = aware(source.last_scanned_at)
-    if not hours or last is None:
-        return False
-    return (now or utcnow()) - last < timedelta(hours=hours)
+    return last + timedelta(hours=hours) if last is not None and hours else None
 
 
 def state_get(session, key: str, default=None):
@@ -143,9 +146,52 @@ def rewind_cursor(session, picked: list[str], done: list[str]) -> None:
         state_set(session, "source_cursor", urls.index(unfinished[0]))
 
 
-# A source with one of these statuses belongs to a run in progress (or paused) of some
-# account; parallel runs of other accounts never read it at the same time.
-IN_USE = {"queued", "scanning", "rate_limited"}
+def reserved_sources(session, *, except_job: int | None = None) -> set[str]:
+    """The unfinished sources of queues that can still run."""
+    query = (
+        select(ScoutRun.stats)
+        .join(BrowserQueue, BrowserQueue.job_id == ScoutRun.job_id)
+        .join(SearchJob, SearchJob.id == ScoutRun.job_id)
+        .where(
+            SearchJob.status.in_(("running", "paused")),
+            SearchJob.stage != "interrupted",
+        )
+    )
+    if except_job is not None:
+        query = query.where(ScoutRun.job_id != except_job)
+    reserved = set()
+    for stats in session.scalars(query):
+        stats = stats or {}
+        reserved.update(set(stats.get("sources") or []) - set(stats.get("sources_done") or []))
+    return reserved
+
+
+def release_orphaned_sources(session, reserved=None) -> None:
+    """Repair queued/scanning sources left behind by a run that can no longer use them."""
+    candidates = list(
+        session.scalars(select(ScoutSource).where(ScoutSource.status.in_(("queued", "scanning"))))
+    )
+    if not candidates:
+        return
+    if reserved is None:
+        reserved = reserved_sources(session)
+    for source in candidates:
+        if source.url not in reserved:
+            source.status = "stopped"
+
+
+def source_availability(
+    source: ScoutSource, reserved: set[str], cooldown_hours: int, now: datetime
+) -> str:
+    if not source.enabled:
+        return "disabled"
+    if source.status == "rate_limited":
+        return "rate_limited"
+    if source.url in reserved:
+        return "busy"
+    if in_cooldown(source, cooldown_hours, now):
+        return "cooldown"
+    return "ready"
 
 
 def pick_sources(
@@ -155,26 +201,33 @@ def pick_sources(
     skip_recent: bool,
     rotate: bool = True,
     exclude: frozenset[str] | set[str] = frozenset(),
+    *,
+    reserved: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     """Next `batch` enabled sources after the stored cursor, skipping ones in cooldown and
-    ones another run is reading (IN_USE). `exclude`: sources the asking run already has.
+    ones another run is reading. `exclude`: sources the asking run already has.
 
     Returns (picked urls, skipped-in-cooldown urls). The cursor advances past the
     last picked source, so consecutive runs cycle A B, C D, E F, A B...
     Without `rotate` every run starts from the top of the list.
     """
+    if reserved is None:
+        reserved = reserved_sources(session)
+    release_orphaned_sources(session, reserved)
     sources = enabled_sources(session)
     if not sources:
         return [], []
     cursor = int(state_get(session, "source_cursor", 0) or 0) % len(sources) if rotate else 0
     picked, cooling, last_index = [], [], None
+    hours = cooldown_hours if skip_recent else 0
+    now = utcnow()
     for step in range(len(sources)):
         index = (cursor + step) % len(sources)
         source = sources[index]
-        if skip_recent and in_cooldown(source, cooldown_hours):
+        availability = source_availability(source, reserved, hours, now)
+        if availability == "cooldown":
             cooling.append(source.url)
-            continue
-        if source.url in exclude or source.status in IN_USE:
+        if source.url in exclude or availability != "ready":
             continue
         picked.append(source.url)
         last_index = index

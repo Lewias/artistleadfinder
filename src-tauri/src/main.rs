@@ -602,6 +602,10 @@ fn run_browser_queue(core: Core, job_id: i64, closing: ShellState) {
     let mut navigated = Instant::now();
     let mut cooldown = Instant::now();
     let mut attempt = 0;
+    let mut state_errors = 0;
+    let cancel_unusable_queue = || {
+        let _ = request("jobs.control", json!({"id":job_id,"action":"cancel"}));
+    };
     loop {
         std::thread::sleep(Duration::from_millis(500));
         // A page step that has begun is read and committed even when a quit comes meanwhile.
@@ -609,8 +613,14 @@ fn run_browser_queue(core: Core, job_id: i64, closing: ShellState) {
             break;
         };
         let Ok(state) = request("capture.state", json!({"id":job_id})) else {
+            state_errors += 1;
+            if state_errors < 3 {
+                continue;
+            }
+            cancel_unusable_queue();
             break;
         };
+        state_errors = 0;
         if state["stage"] == "interrupted"
             || !["running", "paused"].contains(&state["status"].as_str().unwrap_or(""))
         {
@@ -633,6 +643,7 @@ fn run_browser_queue(core: Core, job_id: i64, closing: ShellState) {
             continue;
         }
         let Some(url) = state["url"].as_str() else {
+            cancel_unusable_queue();
             break;
         };
         // The core retried a transient failure: open the page again.

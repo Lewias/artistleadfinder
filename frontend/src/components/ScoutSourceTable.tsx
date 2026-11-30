@@ -3,7 +3,7 @@ import { api } from '../services/api';
 import type { ScoutSourceRow } from '../services/types';
 import { Button } from './ui/button';
 import { number, relativeTime } from '../lib/format';
-import { foundAsLabels, sourceStatusLabels } from './scoutStatus';
+import { foundAsLabels, sourceStatusLabel } from './scoutStatus';
 
 /** Per-source statistics with the on/off switch; shown in the board's «…» menu. */
 export function SourceTable({
@@ -23,7 +23,7 @@ export function SourceTable({
     <div className="source-table" role="table" aria-label="Источники">
       <div className="source-row source-head" role="row">
         <span role="columnheader">Источник</span>
-        <span role="columnheader">Последнее сканирование</span>
+        <span role="columnheader">Последний завершённый проход</span>
         <span role="columnheader">Статус</span>
         <span role="columnheader" title="Кандидатов найдено за всё время">
           Кандид.
@@ -66,11 +66,13 @@ export function SourceTable({
             )}
           </span>
           <span role="cell" className="helper">
-            {relativeTime(row.last_scanned_at)}
+            {!row.last_scanned_at && (row.candidates_found || row.leads_found || row.errors_count)
+              ? 'Проход не завершён'
+              : relativeTime(row.last_scanned_at)}
           </span>
           <span role="cell">
             <span className={`status-chip source-${row.status}`}>
-              {sourceStatusLabels[row.status] || row.status}
+              {sourceStatusLabel(row)}
             </span>
           </span>
           <span role="cell">{number(row.candidates_found ?? 0)}</span>

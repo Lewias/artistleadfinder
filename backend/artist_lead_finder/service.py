@@ -176,7 +176,7 @@ DEFAULTS = {
 
 def system_info(data_dir: Path, log_dir: Path) -> dict:
     return {
-        "version": "0.13.4",
+        "version": "0.13.5",
         "data_dir": str(data_dir),
         "log_dir": str(log_dir),
         "transport": "stdio",
@@ -341,6 +341,7 @@ class ApplicationService:
     def _handlers(self) -> dict[str, Callable[[dict], Any]]:
         chromium = self.chromium
         return {
+            "browser.delete": self._delete_browser_profile,
             "browser.runtime.self_test": lambda p: chromium.self_test(),
             "instagram_warmup.state": self.instagram_warmup.state,
             "instagram_warmup.history": self.instagram_warmup.history,
@@ -771,14 +772,35 @@ class ApplicationService:
         return {"id": self.manager.start(SearchConfiguration.model_validate(params))}
 
     def _control_job(self, params: dict) -> Any:
+        job_id, action = int(params["id"]), params["action"]
         with self.sessions() as session:
-            browser_job = session.get(BrowserQueue, int(params["id"])) is not None
+            browser_job = session.get(BrowserQueue, job_id) is not None
         if browser_job:
-            self.browser_capture.control(int(params["id"]), params["action"])
-            self.scout.on_control(int(params["id"]), params["action"])
-            return {"ok": True}
-        self.manager.control(int(params["id"]), params["action"])
+            with self.sessions.begin() as session:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                self.browser_capture.control_queue(session, job_id, action)
+                self.scout.on_control(session, job_id, action)
+        else:
+            self.manager.control(job_id, action)
         return {"ok": True}
+
+    def _delete_browser_profile(self, params: dict) -> dict:
+        result = self.browser_sessions.call("browser.delete", params)
+        with self.sessions.begin() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            jobs = session.scalars(
+                select(SearchJob.id)
+                .join(BrowserQueue)
+                .where(
+                    BrowserQueue.profile_id == params["id"],
+                    SearchJob.status.in_(("running", "paused")),
+                    SearchJob.stage != "interrupted",
+                )
+            ).all()
+            for job_id in jobs:
+                self.browser_capture.control_queue(session, job_id, "cancel")
+                self.scout.on_control(session, job_id, "cancel")
+        return result
 
     def _nav_counts(self, params: dict) -> dict[str, int]:
         """Sidebar badges of one channel in a single call; each one counts what its page lists.

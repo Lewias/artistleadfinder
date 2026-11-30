@@ -1,4 +1,4 @@
-import type { ScoutAccountRow, ScoutEvent } from '../services/types';
+import type { ScoutAccountRow, ScoutEvent, ScoutSourceRow } from '../services/types';
 
 export function runStatus(row: ScoutAccountRow): string {
   const run = row.run;
@@ -150,3 +150,18 @@ export const sourceStatusLabels: Record<string, string> = {
   error: 'Ошибка',
   rate_limited: 'Ограничение',
 };
+
+export function sourceStatusLabel(row: ScoutSourceRow): string {
+  if (!row.enabled) return 'Выключен';
+  if (row.availability === 'cooldown' && row.available_at) {
+    const until = new Date(row.available_at).toLocaleString('ru-RU', {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    });
+    return `Кулдаун до ${until}`;
+  }
+  if (row.availability === 'busy' && row.status !== 'queued') return 'Занят запуском';
+  if (row.availability === 'ready' && ['stopped', 'interrupted'].includes(row.status)) {
+    return 'Готов к запуску';
+  }
+  return sourceStatusLabels[row.status] || row.status;
+}
