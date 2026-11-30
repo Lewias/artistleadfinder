@@ -3,8 +3,6 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -16,14 +14,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            bundles: nsis
-          - os: macos-15
+          - os: macos-26
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: 08617f8ef7cfbf617003c44eb1df3f16c752dd0f
 
       - uses: actions/setup-python@v6
         with:
@@ -82,8 +80,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Artist Lead Finder ${{ github.ref_name }}
+          tagName: v0.13.5
+          releaseName: Artist Lead Finder v0.13.5
           releaseBody: |
             Windows: ArtistLeadFinder_*_x64-setup.exe. Если SmartScreen предупреждает — «Подробнее» → «Выполнить в любом случае».
             Portable для Windows: распакуйте ArtistLeadFinder-Portable.zip и запустите artist-lead-finder.exe внутри папки.
@@ -108,7 +106,7 @@ jobs:
           Copy-Item -LiteralPath 'src-tauri/core/artist-core' -Destination (Join-Path $portable 'core') -Recurse
           $archive = Join-Path $env:RUNNER_TEMP 'ArtistLeadFinder-Portable.zip'
           Compress-Archive -LiteralPath $portable -DestinationPath $archive -CompressionLevel Optimal
-          gh release upload '${{ github.ref_name }}' $archive --repo '${{ github.repository }}' --clobber
+          gh release upload 'v0.13.5' $archive --repo '${{ github.repository }}' --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Portable upload failed' }
 
       - name: Core inside the macOS app
