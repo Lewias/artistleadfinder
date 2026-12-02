@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 
-def assert_no_bundled_provider(executable: Path) -> None:
+def has_bundled_provider(executable: Path) -> bool:
     from PyInstaller.archive.readers import CArchiveReader
 
     archive = CArchiveReader(str(executable))
@@ -16,15 +16,17 @@ def assert_no_bundled_provider(executable: Path) -> None:
     tables.extend(
         archive.open_embedded_archive(key).toc for key in archive.toc if key.endswith(".pyz")
     )
-    if any("alf_bundled_provider" in toc for toc in tables):
-        raise RuntimeError("The preview core contains a shared model credential module.")
-    print("Preview core contains no bundled provider key module.")
+    return any("alf_bundled_provider" in toc for toc in tables)
 
 
 def main() -> None:
     executable = Path(sys.argv[1]).resolve(strict=True)
-    if os.environ.get("ALF_PREVIEW_BUILD") == "1":
-        assert_no_bundled_provider(executable)
+    preview = os.environ.get("ALF_PREVIEW_BUILD") == "1"
+    draft = os.environ.get("ALF_DRAFT_BUILD") == "1"
+    if preview and draft:
+        raise RuntimeError("Preview and draft are different build channels.")
+    if (preview or draft) and has_bundled_provider(executable) != draft:
+        raise RuntimeError("The bundled model provider is incorrect for this build channel.")
     requests = [
         {"id": index, "method": method, "params": {}}
         for index, method in enumerate(
