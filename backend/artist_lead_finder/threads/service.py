@@ -679,6 +679,20 @@ class ThreadsService:
         post = session.get(ThreadsPost, int(params.get("id") or 0))
         if post is None:
             raise UserError("Пост не найден.")
+        expected = params.get("expected_state")
+        if expected is not None and expected != {
+            "text": post.text,
+            "account_id": post.account_id,
+            "status": post.status,
+            "updated_at": iso(post.updated_at),
+        }:
+            raise UserError(
+                "Пост изменился после запроса. Проверьте его и повторите команду в чате."
+            )
+        if "expected_account" in params:
+            account = session.get(ThreadsAccount, params.get("account_id", post.account_id) or 0)
+            if (account.username if account else None) != params["expected_account"]:
+                raise UserError("Аккаунт Threads изменился. Повторите команду в чате.")
         return post
 
     def _apply(self, session, post: ThreadsPost, params: dict) -> None:

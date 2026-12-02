@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { getVersion } from '@tauri-apps/api/app';
 import {
   AtSign,
-  AudioLines,
   BarChart3,
   BookUser,
   FolderOpen,
@@ -29,11 +28,12 @@ import {
   UsersRound,
   type LucideIcon,
 } from 'lucide-react';
-import { channels, pages, type Channel, type PageId } from './navigation';
+import { channels, homePage, pages, workspacePages, type Channel, type PageId } from './navigation';
 import { useResource } from './hooks/useResource';
 import type { AccountState } from './services/types';
 import { api } from './services/api';
 import { number } from './lib/format';
+import { APP_ICON, APP_NAME } from './lib/brand';
 import { Dashboard } from './pages/Dashboard';
 import { Discovery } from './pages/Discovery';
 import { Spotify } from './pages/Spotify';
@@ -94,12 +94,10 @@ const staffPages: PageId[] = ['crm-users', 'imessage-crm-users'];
 // Kept in the code but not offered in the sidebar.
 const hiddenPages: PageId[] = ['dashboard'];
 const toolPages: PageId[] = [
+  'discovery',
+  'spotify',
   'profiles',
   'instagram-warmup',
-  'history',
-  'crm-users',
-  'imessage-log',
-  'imessage-crm-users',
   'email-accounts',
   'email-warmup',
   'threads-accounts',
@@ -145,18 +143,20 @@ function Workspace({
   // Admin and moderator see every user's CRM, signed with the owner.
   const staff = (account?.role === 'admin' || account?.role === 'moderator') && account.configured;
   const visible = (id: PageId) => !hiddenPages.includes(id) && (staff || !staffPages.includes(id));
-  const [active, setActive] = useState<PageId>('discovery');
+  const [active, setActive] = useState<PageId>(homePage);
   const [channel, setChannel] = useState<Channel>('instagram');
   // Each channel reopens on the section it was left on.
   const [lastPage, setLastPage] = useState<Record<Channel, PageId>>({
-    instagram: 'discovery',
+    instagram: 'crm',
     imessage: 'imessage',
     email: 'email',
     threads: 'threads',
   });
   const [workTab, setWorkTab] = useState<WorkTab>('auto');
+  const [toolsOpen, setToolsOpen] = useState(false);
   const navigate = (page: PageId) => {
     setActive(page);
+    if (toolPages.includes(page)) setToolsOpen(true);
     const owner = pages.find(item => item.id === page);
     if (owner?.placement === 'main') {
       setChannel(owner.channel);
@@ -170,8 +170,7 @@ function Workspace({
   };
   const switchChannel = (next: Channel) => {
     if (next === channel) return;
-    setChannel(next);
-    setActive(lastPage[next]);
+    navigate(lastPage[next]);
   };
   const section = channels.find(item => item.id === channel)!;
   const counts = useNavCounts(channel);
@@ -237,16 +236,17 @@ function Workspace({
   }, []);
   const navButton = (item: (typeof pages)[number], index: number) => {
     const Icon = icons[item.id];
-    const count = counts[item.id];
+    const count = item.placement === 'main' ? counts[item.id] : undefined;
     return (
       <NavigationItem
         key={item.id}
         title={item.label}
+        aria-label={item.label}
         active={active === item.id}
         onClick={() => navigate(item.id)}
         style={{ '--i': index } as CSSProperties}
       >
-        <Icon size={18} strokeWidth={1.8} />
+        <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
         <span>{item.label}</span>
         {count !== undefined && <span className="nav-count">{number(count)}</span>}
       </NavigationItem>
@@ -259,12 +259,10 @@ function Workspace({
       <aside className="sidebar">
         <div
           className="brand"
-          title={appVersion ? `Artist Lead Finder · v${appVersion}` : 'Artist Lead Finder'}
+          title={appVersion ? `${APP_NAME} · v${appVersion}` : APP_NAME}
         >
-          <span className="brand-logo">
-            <AudioLines size={17} strokeWidth={2.4} />
-          </span>
-          <span className="brand-name">Artist Lead Finder</span>
+          <img className="brand-logo" src={APP_ICON} alt="" />
+          <span className="brand-name">{APP_NAME}</span>
           {/* Nothing until the version is known: a placeholder number would be a wrong one. */}
           {appVersion && <span className="version-pill">v{appVersion}</span>}
         </div>
@@ -275,10 +273,13 @@ function Workspace({
           options={channels.map(item => ({ value: item.id, label: item.label }))}
           onChange={value => switchChannel(value as Channel)}
         />
+        <nav className="alf-workspace-nav" aria-label="Рабочая область">
+          {workspacePages.map(navButton)}
+        </nav>
         <NavGroup
-          title="Рабочая область"
+          title="Данные канала"
           icon={<LayoutGrid />}
-          label="Основная навигация"
+          label="Данные канала"
           contentKey={channel}
         >
           {pages
@@ -291,7 +292,13 @@ function Workspace({
             )
             .map(navButton)}
         </NavGroup>
-        <NavGroup title="Инструменты" icon={<Wrench />} label="Инструменты канала" contentKey={channel}>
+        <NavGroup
+          title="Инструменты"
+          icon={<Wrench />}
+          label="Инструменты канала"
+          contentKey={channel}
+          disclosure={{ open: toolsOpen, setOpen: setToolsOpen }}
+        >
           {pages
             .filter(
               item =>
@@ -330,7 +337,7 @@ function Workspace({
         </nav>
         <header className="topbar alf-sidebar-state">
           <div className="alf-location">
-            <span>{section.label}</span>
+            <span>{active === homePage || active === 'leads' ? APP_NAME : section.label}</span>
             <span>/</span>
             <strong>{pages.find(item => item.id === active)?.label}</strong>
           </div>
@@ -363,8 +370,13 @@ function Workspace({
       <main className="main" ref={mainRef}>
         {/* Board pages use the full window width, like the reference layout at 1920×1080. */}
         <div className="page">
-          {/* The previous page unmounts on a switch anyway, so the key costs no form state. */}
-          <SectionTransition sectionKey={active}>
+          {/* Keep the composer and its attachments mounted while looking at data. */}
+          <div className="alf-chat-view" hidden={active !== homePage}>
+            <ErrorBoundary>
+              <Assistant visible={active === homePage} />
+            </ErrorBoundary>
+          </div>
+          {active !== homePage && <SectionTransition sectionKey={active}>
             <ErrorBoundary key={active}>
               {active === 'dashboard' ? (
                 <Dashboard navigate={navigate} />
@@ -413,15 +425,13 @@ function Workspace({
                 <Crm key="crm-users" crm="instagram" others onWrite={writeTo} />
               ) : active === 'imessage-crm-users' && staff ? (
                 <Crm key="imessage-crm-users" crm="imessage" others onWrite={() => navigate('imessage')} />
-              ) : active === 'assistant' ? (
-                <Assistant />
               ) : active === 'admin' && admin ? (
                 <Admin />
               ) : (
                 <Settings updater={{ ...updater, version }} />
               )}
             </ErrorBoundary>
-          </SectionTransition>
+          </SectionTransition>}
         </div>
       </main>
       <ErrorToast message={core.error} title="Ядро недоступно" />

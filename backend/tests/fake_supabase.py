@@ -239,6 +239,40 @@ class FakeSupabase:
                     row.update(status="answered", answer=body["p_answer"])
         return 204, None
 
+    def tg_decide(self, request, review_id, approved):
+        [review] = [row for row in request["reviews"] if row["id"] == review_id]
+        review.setdefault("approved", approved)
+
+    def _tg_publish(self, user_id, body):
+        for row in self.tg_requests:
+            if row["owner_id"] != user_id or row["id"] != body["p_id"]:
+                continue
+            reviews = row.setdefault("reviews", [])
+            if parent := body["p_after"]:
+                target = next((r for r in reviews if r["id"] == parent and r.get("taken")), None)
+                if target is None or "result" in target:
+                    return 200, False
+                target["result"] = body["p_answer"]
+            elif row["status"] == "taken":
+                row.update(status="answered", answer=body["p_answer"])
+            else:
+                return 200, False
+            reviews.extend({**r, "client_id": body["p_client"]} for r in body["p_reviews"])
+            return 200, True
+        return 200, False
+
+    def _tg_reviews_take(self, user_id, body):
+        decisions = []
+        for row in self.tg_requests:
+            if row["owner_id"] != user_id:
+                continue
+            for review in row.get("reviews", []):
+                if (review["client_id"] == body["p_client"] and "approved" in review
+                        and not review.get("taken")):
+                    review["taken"] = True
+                    decisions.append({"review_id": review["id"], "approved": review["approved"]})
+        return 200, decisions
+
     def _telegram(self, user_id, name):
         if name == "tg_link_start":
             self.tg_codes[user_id] = f"{next(self.counter):010X}"
@@ -374,6 +408,10 @@ class FakeSupabase:
                     return self._send(*fake._tg_take(user_id))
                 if url.path == "/rest/v1/rpc/tg_request_answer":
                     return self._send(*fake._tg_answer(user_id, body))
+                if url.path == "/rest/v1/rpc/tg_review_publish":
+                    return self._send(*fake._tg_publish(user_id, body))
+                if url.path == "/rest/v1/rpc/tg_reviews_take":
+                    return self._send(*fake._tg_reviews_take(user_id, body))
                 if url.path == "/rest/v1/rpc/activate_key":
                     if fake.users[user_id]["blocked"]:
                         return self._send(400, {"message": "Аккаунт заблокирован или не найден."})

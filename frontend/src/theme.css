@@ -108,14 +108,10 @@ textarea {
   padding: 2px 6px 22px;
 }
 .brand-logo {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
+  display: block;
+  width: var(--alf-control);
+  height: var(--alf-control);
   flex: none;
-  border-radius: var(--alf-radius-sm);
-  color: #fff;
-  background: var(--panel);
 }
 .brand-name {
   color: var(--ink);
@@ -5255,26 +5251,12 @@ button:active:not(:disabled) {
 .assistant-screen .assistant-feed {
   min-height: 0;
 }
-.assistant-screen :is(.assistant-ask, .assistant-disclosure, .assistant-composer-info) {
+.assistant-screen :is(.assistant-ask, .assistant-composer-error, .assistant-composer-info) {
   flex-shrink: 0;
 }
 .assistant-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(300px, 1fr);
-  gap: 24px;
-  align-items: start;
-}
-.assistant-layout.single {
   grid-template-columns: minmax(0, 1fr);
-}
-@media (max-width: 1100px) {
-  .assistant-layout {
-    grid-template-columns: 1fr;
-  }
-  .assistant-screen > .assistant-layout:not(.single) {
-    grid-template-rows: minmax(300px, 1fr) auto;
-    overflow-y: auto;
-  }
 }
 .assistant-key-row {
   display: inline-flex;
@@ -5499,7 +5481,7 @@ button:active:not(:disabled) {
 }
 .assistant-ask {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
   max-width: 860px;
   width: 100%;
@@ -5562,6 +5544,11 @@ button:active:not(:disabled) {
 .assistant-ask textarea {
   flex: 1;
   min-width: 0;
+  min-height: var(--alf-control);
+  max-height: 144px;
+  field-sizing: content;
+  line-height: 18px;
+  padding: var(--alf-space-2) var(--alf-space-3);
   border: 0;
   background: transparent;
   box-shadow: none;
@@ -5576,21 +5563,16 @@ button:active:not(:disabled) {
   border-color: var(--alf-focus);
   box-shadow: 0 0 0 1px var(--alf-focus);
 }
-.assistant-disclosure {
+.assistant-composer-error {
+  width: 100%;
   max-width: 860px;
-  margin: 8px auto 0;
-  color: var(--faint);
-  font-size: var(--alf-font-xs);
-  text-align: center;
+  margin: 0 auto var(--alf-space-2);
+  overflow-wrap: anywhere;
 }
-.assistant-side {
+.assistant-mac-history-list {
   display: grid;
-  gap: 16px;
-}
-.assistant-drafts {
-  display: grid;
-  gap: 10px;
-  margin-top: 10px;
+  gap: var(--alf-space-2);
+  padding: var(--alf-space-2);
 }
 .assistant-draft-actions {
   display: flex;
@@ -5607,20 +5589,29 @@ button:active:not(:disabled) {
 }
 .assistant-action {
   display: grid;
+  flex: none;
   gap: 8px;
   padding: 12px 14px;
-  border: 1px solid var(--violet-line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  background: var(--violet-bg);
-}
-.assistant-action.done,
-.assistant-action.failed {
-  border-color: var(--line);
-  background: none;
+  background: var(--panel);
+  overflow-wrap: anywhere;
 }
 .assistant-action p {
   margin: 0;
   color: var(--ink);
+}
+.assistant-approval pre {
+  margin: 0;
+  padding: var(--alf-space-2);
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--input);
+  border-radius: var(--radius-sm);
+  user-select: text;
 }
 
 /* ---------- «Spotify» ---------- */

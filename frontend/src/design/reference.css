@@ -9,17 +9,10 @@
   border-right-color: var(--alf-border);
 }
 .alf-ui .brand {
-  align-items: flex-start;
+  align-items: center;
   gap: var(--alf-space-3);
   padding: var(--alf-space-1) 0 var(--alf-space-6);
   min-height: calc(var(--alf-control) * 2);
-}
-.alf-ui .brand-logo {
-  width: var(--alf-control);
-  height: var(--alf-control);
-  color: var(--alf-text);
-  border: 0;
-  background: var(--alf-surface-control);
 }
 .alf-ui .brand-name {
   font-size: var(--alf-font-body);

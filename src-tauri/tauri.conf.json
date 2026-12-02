@@ -10,10 +10,10 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "Artist Lead Finder", "width": 1360, "height": 900, "minWidth": 1024, "minHeight": 700, "visible": false }],
+    "windows": [{ "label": "main", "title": "ArtistLeadFinder", "width": 1360, "height": 900, "minWidth": 1024, "minHeight": 700, "visible": false }],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost" }
   },
-  "bundle": { "active": true, "targets": ["nsis", "app", "dmg"], "icon": [] },
+  "bundle": { "active": true, "targets": ["nsis", "app", "dmg"], "icon": ["icons/icon.ico", "icons/icon.icns", "icons/icon.png"] },
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEwQzk5NzdCN0JENjVENzYKUldSMlhkWjdlNWZKRUxOcW1uUHhjQTNER2lFdFVLMDkwbHRjcVVYUnJSeG5HYnpEMGxITElodG0K",

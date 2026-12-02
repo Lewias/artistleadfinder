@@ -2,7 +2,6 @@
 Mac's and the real iMessage queue; Claude itself is a stand-in that plays a script."""
 
 import copy
-import json
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -17,7 +16,6 @@ from artist_lead_finder.assistant.messages_db import (
     attributed_text,
 )
 from artist_lead_finder.assistant.service import (
-    AUTHORIZATION_SYSTEM,
     MODEL,
     AssistantService,
     cost,
@@ -157,15 +155,11 @@ class FakeClaude:
     def __init__(self, script, authorize=lambda _effect: True):
         self.script = list(script)
         self.requests: list[dict] = []
-        self.authorization_requests: list[dict] = []
+        self.approvals: list[dict] = []
         self.authorize = authorize
         self.messages = SimpleNamespace(create=self._create)
 
     def _create(self, **request):
-        if request["system"] == AUTHORIZATION_SYSTEM:
-            self.authorization_requests.append(copy.deepcopy(request))
-            effect = json.loads(request["messages"][0]["content"][0]["text"])
-            return reply(text("ALLOW" if self.authorize(effect) else "DENY"), stop="end_turn")
         self.requests.append(copy.deepcopy(request))
         return self.script.pop(0)
 
@@ -211,11 +205,26 @@ def assistant(
     return helper, claude
 
 
+def join_approvals(helper, timeout=10) -> dict:
+    model = helper.client_factory("")
+    for _ in range(35):
+        helper.thread.join(timeout)
+        assert not helper.running()
+        state = helper.state({})
+        task = state["agent"]["task"]
+        approval = (task or {}).get("approval")
+        if not approval:
+            return state
+        model.approvals.append(approval)
+        helper.task_approval({
+            "id": task["id"], "approval_id": approval["id"], "approved": model.authorize(approval),
+        })
+    raise AssertionError("Too many approval requests")
+
+
 def run(helper, question):
     helper.ask({"text": question})
-    helper.thread.join(10)
-    assert not helper.running()
-    return helper.state({})
+    return join_approvals(helper)
 
 
 def test_haiku_handles_a_hard_reply_using_sales_skills(app):
@@ -369,8 +378,8 @@ def test_agent_finds_and_queues_the_actual_beat_for_the_iphone(app, protocol):
     [card] = state["chat_sends"]
     assert card["attachments"] == ["Night.wav"] and card["text"] == "🎵"
     assert card["campaign_id"] is not None and state["sends"] == []
-    effect = json.loads(model.authorization_requests[0]["messages"][0]["content"][0]["text"])
-    assert effect["proposed_effect"]["input"]["attachments"] == ["Trap/Night.wav"]
+    [effect] = model.approvals
+    assert effect["params"]["attachments"] == ["Trap/Night.wav"]
 
     # The queued file is a private copy and stays available if the beat is moved.
     beat.unlink()
@@ -410,7 +419,7 @@ def test_agent_cannot_attach_files_outside_the_shared_folder_or_without_authoriz
     )
     helper.task_workspace({"path": str(folder)})
     state = run(helper, "Что можно отправить Jay?")
-    assert state["chat_sends"] == [] and len(model.authorization_requests) == 1
+    assert state["chat_sends"] == [] and len(model.approvals) == 1
     assert not service.imessage.state()["active"]
     assert not service.imessage.files.exists()
 

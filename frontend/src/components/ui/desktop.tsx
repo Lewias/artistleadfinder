@@ -373,6 +373,7 @@ export function NavGroup({
   children,
   label,
   contentKey,
+  disclosure,
 }: {
   title: string;
   icon: ReactNode;
@@ -380,8 +381,10 @@ export function NavGroup({
   label: string;
   /** A new key replays the items' entrance, e.g. when the channel changes. */
   contentKey?: string;
+  disclosure?: { open: boolean; setOpen: (open: boolean) => void };
 }) {
-  const [open, setOpen] = useState(true);
+  const [localOpen, setLocalOpen] = useState(true);
+  const { open, setOpen } = disclosure ?? { open: localOpen, setOpen: setLocalOpen };
   const list = useRef<HTMLElement>(null);
   const body = useId();
   useLayoutEffect(() => {
@@ -406,7 +409,7 @@ export function NavGroup({
         aria-expanded={open}
         aria-controls={body}
         title={title}
-        onClick={() => setOpen(value => !value)}
+        onClick={() => setOpen(!open)}
       >
         {icon}
         <span>{title}</span>

@@ -813,6 +813,15 @@ export interface AssistantItem {
   text: string;
   workspace?: string;
   message_id?: number;
+  command_result?: AssistantCommandResult;
+}
+export interface AssistantCommandResult {
+  command: string;
+  directory: string;
+  exit_code: number;
+  output: string;
+  truncated: boolean;
+  stopped?: 'cancelled' | 'timeout' | 'output_limit';
 }
 /** A message submitted from the current chat. */
 export interface AssistantChatSend {
@@ -828,6 +837,16 @@ export interface AssistantAction {
   id: number;
   kind: string;
   summary: string;
+  threads_review?: { text: string; account: string; when?: string };
+  warmup_review?: {
+    account: string;
+    queries: string[];
+    message: string;
+    messages: number;
+    likes: number;
+    follows: number;
+    delay_seconds: number;
+  };
   status: 'pending' | 'done' | 'failed';
   result: string;
   done_at: string | null;
@@ -878,6 +897,7 @@ export interface AssistantState {
       waiting_for: number | null;
       waiting_kind: 'search' | 'outreach' | null;
       command?: { id: string; cwd: string; command: string } | null;
+      approval?: { id: string; tool: string; title: string; params: Record<string, unknown> } | null;
     } | null;
   };
 }

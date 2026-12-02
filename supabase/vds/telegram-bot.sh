@@ -18,7 +18,7 @@ SRC="$(cd "$HERE/.." && pwd)"
 SUPA=/opt/alf-server
 TARGET=/opt/alf-telegram-bot
 OLD=/opt/alf-cloud-parser
-MIGRATIONS="0006_telegram_bot.sql 0008_telegram_assistant.sql"
+MIGRATIONS="0006_telegram_bot.sql 0008_telegram_assistant.sql 0010_telegram_reviews.sql"
 
 step() { printf '\n==> %s\n' "$1"; }
 [ "$(id -u)" = 0 ] || { echo "Запустите от root" >&2; exit 1; }

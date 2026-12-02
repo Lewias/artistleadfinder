@@ -4,7 +4,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { api } from '../services/api';
 import { useResource } from '../hooks/useResource';
 import ReactMarkdown from 'react-markdown';
-import type { AssistantChatSend, AssistantItem, AssistantSend, AssistantState } from '../services/types';
+import type { AssistantAction, AssistantChatSend, AssistantCommandResult, AssistantItem, AssistantSend, AssistantState } from '../services/types';
 import { PageHeader } from '../components/PageHeader';
 import { SEND_STATES, awaitingMessages } from '../components/assistant/macSend';
 import { chatBlocks } from '../components/assistant/chat';
@@ -12,13 +12,13 @@ import { attachImages, IMAGE_ACCEPT, type ChatImage } from '../components/assist
 import { Button } from '../components/ui/button';
 import { ErrorToast } from '../components/Toaster';
 import { errorText } from '../lib/errors';
+import { toast } from '../lib/toast';
 
 const SUGGESTIONS = [
-  'Объясни, как считаются музыкальные роялти',
-  'Найди источники о музыкальных трендах',
+  'Покажи новых артистов из базы',
   'Кто ждёт ответа в iMessage?',
-  'Что лучше ответить тем, кто ждёт больше дня?',
-  'Почему остановилась рассылка?',
+  'Какие кампании сейчас активны?',
+  'Что происходит с парсером?',
 ];
 
 function folderName(path: string) {
@@ -62,6 +62,38 @@ function Steps({ steps }: { steps: AssistantItem[] }) {
   );
 }
 
+function CommandResult({ result }: { result: AssistantCommandResult }) {
+  const reason = {
+    cancelled: 'Остановлена', timeout: 'Таймаут', output_limit: 'Лимит вывода',
+  };
+  return (
+    <details className="assistant-command-result">
+      <summary>
+        <span>Вывод команды</span> · код {result.exit_code}
+        {result.stopped && ` · ${reason[result.stopped]}`}
+      </summary>
+      <small title={result.directory}>{result.directory}</small>
+      <pre dir="ltr">{result.command}</pre>
+      <pre dir="ltr">{result.output || 'Нет вывода'}</pre>
+      {result.truncated && <small>Показана последняя часть вывода.</small>}
+    </details>
+  );
+}
+
+function WarmupReview({ review }: { review: NonNullable<AssistantAction['warmup_review']> }) {
+  return (
+    <div className="assistant-thread-review">
+      <small className="helper">Профиль: {review.account}</small>
+      <small className="helper">
+        Лимиты: сообщения — {review.messages}, лайки — {review.likes}, подписки — {review.follows}
+      </small>
+      <small className="helper">Поиск: {review.queries.join(', ')}</small>
+      <small className="helper">Пауза: {review.delay_seconds} с</small>
+      {review.messages > 0 && <p className="assistant-send-text">{review.message}</p>}
+    </div>
+  );
+}
+
 /** Shows an iMessage already submitted, without controls that could send it again. */
 function ChatSendCard({ message, send }: { message: AssistantChatSend; send?: AssistantSend }) {
   const state = send
@@ -86,8 +118,8 @@ function ChatSendCard({ message, send }: { message: AssistantChatSend; send?: As
   );
 }
 
-/** «Ассистент»: the chat with the model and the status of submitted messages. */
-export function Assistant() {
+/** Chat with the model and the status of its actions. */
+export function Assistant({ visible }: { visible: boolean }) {
   const [poll, setPoll] = useState(10000);
   const state = useResource<AssistantState>('assistant.state', {}, poll);
   const data = state.data;
@@ -96,12 +128,17 @@ export function Assistant() {
   const [folderBusy, setFolderBusy] = useState(false);
   const [images, setImages] = useState<ChatImage[]>([]);
   const [pending, setPending] = useState(false);
+  const [decidingAction, setDecidingAction] = useState(false);
   const imageInput = useRef<HTMLInputElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const composerBusy = useRef(false);
+  const actionBusy = useRef(false);
   const bottom = useRef<HTMLDivElement>(null);
   const waiting = awaitingMessages(data?.sends ?? []);
+  const pendingActions = (data?.actions ?? []).filter(action => action.status === 'pending');
   const task = data?.agent?.task;
   const command = task?.command;
+  const approval = task?.approval;
   const taskActive = task?.status === 'running' || task?.status === 'waiting' || task?.status === 'paused';
   const workspace = data?.agent?.workspace;
 
@@ -113,8 +150,8 @@ export function Assistant() {
   // The braces matter: newer WebViews return a Promise from scrollIntoView, and React
   // would call a returned value as the effect's cleanup, which blanks the whole window.
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: 'end' });
-  }, [data?.items.length, data?.running]);
+    if (visible) bottom.current?.scrollIntoView({ block: 'end' });
+  }, [visible, data?.items.length, data?.running, pendingActions.length, approval?.id]);
   const call = async (method: string, params: object = {}) => {
     setError('');
     try {
@@ -177,22 +214,43 @@ export function Assistant() {
       setFolderBusy(false);
     }
   };
-  const decideCommand = async (approved: boolean) => {
-    if (!task || !command || pending) return;
+  const decideTask = async (approved: boolean) => {
+    if (!task || (!command && !approval) || composerBusy.current || data?.running) return;
+    composerBusy.current = true;
     setPending(true);
     try {
-      const result = await call('assistant.task_command', {
-        id: task.id, command_id: command.id, approved,
+      const result = await call(approval ? 'assistant.task_approval' : 'assistant.task_command', {
+        id: task.id, ...(approval ? { approval_id: approval.id } : { command_id: command?.id }), approved,
       });
       if (result) state.setData(result);
     } finally {
+      composerBusy.current = false;
       setPending(false);
+    }
+  };
+  const decideAction = async (id: number, approved: boolean) => {
+    if (actionBusy.current) return;
+    actionBusy.current = true;
+    setDecidingAction(true);
+    try {
+      const stateAfter = await call(approved ? 'assistant.action_run' : 'assistant.action_reject', { id });
+      if (!stateAfter) return;
+      state.setData(stateAfter);
+      const result = stateAfter.actions.find(action => action.id === id);
+      if (!approved) toast.info('Запрос отклонён');
+      else if (result?.status === 'failed') toast.error(result.result || 'Запрос не выполнен');
+      else if (result?.status === 'done') toast.success(result.result || 'Запрос выполнен');
+      else toast.info('Статус выполнения не подтверждён');
+    } finally {
+      actionBusy.current = false;
+      setDecidingAction(false);
     }
   };
   if (!data) return <div className="screen">{state.error || 'Загрузка…'}</div>;
   const blocks = chatBlocks(data.items);
   const live = data.running;
-  const side = data.actions.length > 0 || data.sends.length > 0;
+  const linkedSendIds = new Set(data.items.flatMap(item => item.kind === 'send' && item.message_id ? [item.message_id] : []));
+  const otherMacSends = data.sends.filter(send => !linkedSendIds.has(send.draft_id));
   if (!data.configured)
     return (
       <div className="screen work-flow">
@@ -219,15 +277,19 @@ export function Assistant() {
           </Button>
         }
       />
-      <div className={`assistant-layout${side ? '' : ' single'}`}>
+      <div className="assistant-layout">
         <section className="assistant-chat">
           <div className="assistant-feed">
-            {!data.items.length && !data.running && (
+            {!data.items.length && !data.running && !pendingActions.length && (
               <div className="assistant-empty">
-                <div className="assistant-empty-title">Что хотите узнать?</div>
+                <h2 className="assistant-empty-title">Что делаем сегодня?</h2>
+                <p>Спросите про артистов, переписки или состояние кампаний.</p>
                 <div className="assistant-suggestions">
                   {SUGGESTIONS.map(item => (
-                    <button key={item} type="button" onClick={() => void ask(item)}>
+                    <button key={item} type="button" onClick={() => {
+                      setQuestion(item);
+                      composer.current?.focus();
+                    }}>
                       {item}
                     </button>
                   ))}
@@ -270,6 +332,9 @@ export function Assistant() {
                       )
                     );
                   })}
+                  {block.steps.map((step, stepIndex) => step.command_result && (
+                    <CommandResult key={stepIndex} result={step.command_result} />
+                  ))}
                   {!(live && index === blocks.length - 1) && <Steps steps={block.steps} />}
                   {live && index === blocks.length - 1 && (
                     <div className="assistant-working">
@@ -287,6 +352,69 @@ export function Assistant() {
               </div>
             )}
             {data.error && <p className="board-warning">{data.error}</p>}
+            {otherMacSends.length > 0 && (
+              <details className="assistant-steps assistant-mac-history">
+                <summary>
+                  <ChevronRight size={13} className="chevron" aria-hidden="true" />
+                  <span>Статусы других сообщений с Mac</span>
+                </summary>
+                <div className="assistant-mac-history-list">
+                  {otherMacSends.map(send => (
+                    <article key={send.id} className="assistant-send">
+                      <header>
+                        <b>{send.contact_name || send.handle}</b>
+                        <span className={`send-state ${SEND_STATES[send.state].tone}`}>
+                          {SEND_STATES[send.state].label}
+                        </span>
+                      </header>
+                      <small className="helper">{send.text}</small>
+                      {send.note && (
+                        <small className={send.state === 'failed' ? 'board-warning' : 'helper'}>{send.note}</small>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              </details>
+            )}
+            {pendingActions.map(action => (
+              <article key={action.id} className="assistant-action">
+                <small className="helper">Нужно подтверждение</small>
+                <b>{action.summary}</b>
+                {action.threads_review && (
+                  <div className="assistant-thread-review">
+                    <small className="helper">Аккаунт: {action.threads_review.account}</small>
+                    {action.threads_review.when && <small className="helper">Когда: {action.threads_review.when}</small>}
+                    <p className="assistant-send-text">{action.threads_review.text}</p>
+                  </div>
+                )}
+                {action.warmup_review && <WarmupReview review={action.warmup_review} />}
+                <div className="assistant-draft-actions">
+                  <Button type="button" variant="outline" disabled={decidingAction}
+                    onClick={() => void decideAction(action.id, false)}>
+                    Отклонить
+                  </Button>
+                  <Button type="button" disabled={decidingAction} onClick={() => void decideAction(action.id, true)}>
+                    <Play size={14} /> {action.warmup_review ? 'Запустить прогрев' : 'Выполнить'}
+                  </Button>
+                </div>
+              </article>
+            ))}
+            {approval && (
+              <section className="assistant-action assistant-approval" aria-label="Подтверждение действия">
+                <small className="helper">Нужно подтверждение</small>
+                <b>{approval.title}</b>
+                <pre>{JSON.stringify(approval.params, null, 2)}</pre>
+                <div className="assistant-draft-actions">
+                  <Button type="button" variant="outline" disabled={pending || data.running}
+                    onClick={() => void decideTask(false)}>
+                    Отклонить
+                  </Button>
+                  <Button type="button" disabled={pending || data.running} onClick={() => void decideTask(true)}>
+                    Подтвердить
+                  </Button>
+                </div>
+              </section>
+            )}
             <div ref={bottom} />
           </div>
           {(workspace || task?.status === 'paused' || task?.status === 'waiting') && (
@@ -309,7 +437,7 @@ export function Assistant() {
                   Жду завершения {task.waiting_kind === 'outreach' ? 'рассылки' : 'поиска'} №{task.waiting_for}
                 </span>
               )}
-              {task?.status === 'paused' && !command && (
+              {task?.status === 'paused' && !command && !approval && (
                 <Button type="button" variant="outline" onClick={() => void call('assistant.task_resume', { id: task.id })}>
                   <Play size={14} /> Продолжить
                 </Button>
@@ -321,17 +449,17 @@ export function Assistant() {
               )}
             </div>
           )}
-          {task?.error && <p className="board-warning assistant-disclosure" role="status">{task.error}</p>}
+          {task?.error && <p className="board-warning assistant-composer-error" role="status">{task.error}</p>}
           {command && (
             <section className="assistant-composer-info assistant-command" aria-label="Подтверждение команды">
               <b>Команда в рабочей папке</b>
               <small className="helper">{command.cwd}</small>
               <pre dir="ltr">{command.command}</pre>
               <div className="assistant-draft-actions">
-                <Button type="button" variant="outline" disabled={pending} onClick={() => void decideCommand(false)}>
+                <Button type="button" variant="outline" disabled={pending} onClick={() => void decideTask(false)}>
                   Отклонить
                 </Button>
-                <Button type="button" disabled={pending} onClick={() => void decideCommand(true)}>
+                <Button type="button" disabled={pending} onClick={() => void decideTask(true)}>
                   <Play size={14} /> Выполнить
                 </Button>
               </div>
@@ -380,8 +508,10 @@ export function Assistant() {
               <ImagePlus size={14} />
             </Button>
             <textarea
-              rows={2}
-              placeholder="Спросите что угодно…"
+              ref={composer}
+              rows={1}
+              aria-label="Сообщение для ассистента"
+              placeholder="Напишите, что нужно сделать…"
               value={question}
               disabled={taskActive && !data.running}
               onChange={event => setQuestion(event.target.value)}
@@ -399,7 +529,7 @@ export function Assistant() {
                 }
               }}
             />
-            {data.running || (task?.status === 'waiting' && !command) ? (
+            {data.running || (task?.status === 'waiting' && !command && !approval) ? (
               <Button type="button" variant="outline" onClick={() => void call('assistant.stop')}>
                 <Square size={14} /> {taskActive ? 'Пауза' : 'Остановить'}
               </Button>
@@ -409,76 +539,8 @@ export function Assistant() {
               </Button>
             )}
           </form>
-          <p className="assistant-disclosure">
-            Сервису модели передаются сообщения чата и нужные фрагменты страниц, переписки и файлов.
-            Для отправки начните команду с «Отправь» или «Ответь» и укажите получателя и канал.
-          </p>
           <ErrorToast message={error || state.error} />
         </section>
-
-        {side && (
-          <aside className="assistant-side">
-            {data.actions.length > 0 && (
-              <section className="panel">
-                <div className="board-heading">
-                  <h2>Действия</h2>
-                  <span className="helper">Подтверждение требуется только для iMessage</span>
-                </div>
-                <div className="assistant-drafts">
-                  {data.actions.map(action => (
-                    <article key={action.id} className={`assistant-action ${action.status}`}>
-                      <p>{action.summary}</p>
-                      {action.status === 'pending' ? (
-                        <div className="assistant-draft-actions">
-                          <Button
-                            variant="outline"
-                            onClick={() => void call('assistant.action_reject', { id: action.id })}
-                          >
-                            <X size={14} /> Отклонить
-                          </Button>
-                          <Button onClick={() => void call('assistant.action_run', { id: action.id })}>
-                            <Play size={14} /> Выполнить
-                          </Button>
-                        </div>
-                      ) : (
-                        <small className={action.status === 'failed' ? 'board-warning' : 'helper'}>
-                          {action.status === 'failed' ? 'Не выполнено: ' : '✓ '}
-                          {action.result}
-                        </small>
-                      )}
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-            {data.sends.length > 0 && (
-              <section className="panel">
-                <div className="board-heading">
-                  <h2>Отправлено с Mac</h2>
-                  <span className="helper">Статус из базы Сообщений</span>
-                </div>
-                <div className="assistant-drafts">
-                  {data.sends.map(send => (
-                    <article key={send.id} className="assistant-send">
-                      <header>
-                        <b>{send.contact_name || send.handle}</b>
-                        <span className={`send-state ${SEND_STATES[send.state].tone}`}>
-                          {SEND_STATES[send.state].label}
-                        </span>
-                      </header>
-                      <small className="helper">{send.text}</small>
-                      {send.note && (
-                        <small className={send.state === 'failed' ? 'board-warning' : 'helper'}>
-                          {send.note}
-                        </small>
-                      )}
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-          </aside>
-        )}
       </div>
     </div>
   );

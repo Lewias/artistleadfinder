@@ -4,11 +4,6 @@
       "core/artist-core/": "core/"
     },
     "createUpdaterArtifacts": true,
-    "icon": [
-      "icons/icon.ico",
-      "icons/icon.icns",
-      "icons/icon.png"
-    ],
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { AudioLines, KeyRound, LogIn, LogOut, RefreshCw, UserPlus, UserRound, WifiOff } from 'lucide-react';
+import { KeyRound, LogIn, LogOut, RefreshCw, UserPlus, UserRound, WifiOff } from 'lucide-react';
 import { api } from '../../services/api';
 import type { AccountState } from '../../services/types';
 import { reportError } from '../../lib/toast';
+import { APP_ICON, APP_NAME } from '../../lib/brand';
 import { Button } from '../ui/button';
 
 const roleLabel = { admin: 'Админ', moderator: 'Модератор', user: 'Пользователь' } as const;
@@ -22,10 +23,8 @@ function Screen({
     <div className="gate">
       <div className="gate-card">
         <div className="gate-brand">
-          <span className="brand-logo">
-            <AudioLines size={17} strokeWidth={2.4} />
-          </span>
-          Artist Lead Finder
+          <img className="brand-logo" src={APP_ICON} alt="" />
+          {APP_NAME}
         </div>
         <span className="gate-icon">{icon}</span>
         <h1>{title}</h1>

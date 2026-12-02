@@ -5,7 +5,7 @@ interface can do — Email campaigns, mailboxes and warm-up, Spotify, iMessage c
 templates, the artist base, every CRM, the parser, «Ответы» in Direct, settings, health — and
 the application's log.
 
-Methods run immediately through the interface's own handlers and checks. iMessage
+Methods use the interface's own handlers and checks. Several iMessage and Threads
 actions wait for «Выполнить». Left out on purpose: secrets (API keys, mailbox passwords,
 tokens), files on disk (import/export paths), user and key administration, the iPhone bridge
 network and the shell's internal methods.
@@ -13,11 +13,14 @@ network and the shell's internal methods.
 
 import json
 from collections import deque
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ..errors import UserError
-from .app_tools import MAX_RESULT, ToolError, _schema, compact
+from ..instagram_warmup import WarmupSettings
+from .app_tools import IG_WARMUP_START, MAX_RESULT, ToolError, _schema, compact
 
 # method -> (area, "read" | "action", what it does and its params)
 CATALOG: dict[str, tuple[str, str, str]] = {
@@ -51,8 +54,9 @@ CATALOG: dict[str, tuple[str, str, str]] = {
         "Изменить только указанные настройки прогрева: queries: [фразы], message: текст, "
         "messages: 0–6, likes: 0–5, follows: 0–5, delay_seconds: 10–120."
     ),
-    "instagram_warmup.start": (
-        "instagram_warmup", "action", "Запустить прогрев. profile_id из instagram_warmup.state."
+    IG_WARMUP_START: (
+        "instagram_warmup", "action", "Подготовить прогрев. profile_id из instagram_warmup.state. "
+        "Запуск только по кнопке в чате."
     ),
     "instagram_warmup.stop": (
         "instagram_warmup", "action", "Остановить текущий прогрев Instagram."
@@ -273,6 +277,22 @@ CATALOG: dict[str, tuple[str, str, str]] = {
         "Партнёр прогрева: id, address, enabled.",
     ),
     "email.warmup_detect": ("email", "action", "Найти партнёров прогрева в Nstbrowser."),
+    # ---------- Threads ----------
+    "threads.state": (
+        "threads", "read", "Очередь и черновики Threads, аккаунты, пауза. limit: 1–30."
+    ),
+    "threads.validate": ("threads", "read", "Проверить текст поста. text."),
+    "threads.post_save": (
+        "threads", "action", "Создать черновик или изменить пост. text, account_id, id для правки."
+    ),
+    "threads.post_schedule": (
+        "threads", "action", "Запланировать пост. id, at: ISO со смещением или slot: true."
+    ),
+    "threads.post_publish_now": (
+        "threads", "action", "Поставить сохранённый пост в очередь сейчас. id."
+    ),
+    "threads.post_cancel": ("threads", "action", "Отменить пост. id."),
+    "threads.post_delete": ("threads", "action", "Удалить черновик или отменённый пост. id."),
     # ---------- settings and health ----------
     "settings.get": ("settings", "read", "Все настройки приложения."),
     "settings.save": (
@@ -290,7 +310,8 @@ CATALOG_TOOLS = [
     {
         "name": "app_functions",
         "description": "Каталог всех функций приложения по разделам (base — база артистов, "
-        "crm, instagram — «Рассылка» и ответы Direct, parser, spotify, imessage, email, "
+        "crm, instagram — «Рассылка» и ответы Direct, instagram_warmup, parser, spotify, imessage, "
+        "email, threads, "
         "settings): метод, чтение или действие и параметры. Пустой area — все разделы.",
         "strict": True,
         "input_schema": _schema({"area": {"type": "string", "enum": ["", *AREAS]}}),
@@ -306,7 +327,7 @@ CATALOG_TOOLS = [
         "name": "propose_app_action",
         "description": "Выполнить действие приложения (метод-действие из app_functions): "
         "запуск и остановка рассылок и парсера, изменения CRM, базы, шаблонов, настроек. "
-        "Выполняется сразу с проверками приложения; только iMessage ждёт «Выполнить». "
+        "Запуск прогрева и некоторые действия iMessage и Threads ждут кнопки. Смотри результат. "
         "summary — что и зачем, "
         "одной фразой по-русски.",
         "strict": True,
@@ -380,6 +401,7 @@ class CatalogTools:
     """Mixed into AssistantService."""
 
     core: Any
+    _propose: Callable[[str, dict, str], dict]
 
     def tool_app_functions(self, params: dict) -> dict:
         area = str(params.get("area") or "")
@@ -391,11 +413,33 @@ class CatalogTools:
 
     def tool_app_read(self, params: dict) -> Any:
         method = _entry(params.get("method"), "read")
-        return _fit(self.core(method, _params(params.get("params_json"))))
+        arguments = _params(params.get("params_json"))
+        if method == "threads.state":
+            limit = arguments.get("limit", 10)
+            if type(limit) is not int or not 1 <= limit <= 30:
+                raise ToolError("limit: целое число от 1 до 30.")
+            state = self.core(method, {})
+            account_fields = ("id", "username", "name", "status", "paused", "slots", "auth_mode")
+            return _fit({
+                **{key: state[key] for key in ("paused", "zone", "today")},
+                "accounts": [
+                    {key: row[key] for key in account_fields} for row in state["accounts"]
+                ],
+                "posts": state["posts"][:limit],
+                "posts_truncated": len(state["posts"]) > limit,
+            })
+        return _fit(self.core(method, arguments))
+
+    @staticmethod
+    def _catalog_effect(params: dict) -> dict:
+        return {
+            "method": _entry(params.get("method"), "action"),
+            "params": _params(params.get("params_json")),
+        }
 
     def tool_propose_app_action(self, params: dict) -> dict:
-        method = _entry(params.get("method"), "action")
-        arguments = _params(params.get("params_json"))
+        effect = self._catalog_effect(params)
+        method, arguments = effect["method"], effect["params"]
         if method == "settings.save":
             current = self.core("settings.get", {})
             if not arguments or set(arguments) - set(current):
@@ -403,6 +447,10 @@ class CatalogTools:
         summary = " ".join(str(params.get("summary") or "").split())[:300]
         if not summary:
             raise ToolError("summary: что и зачем, одной фразой.")
+        if method == IG_WARMUP_START:
+            return self._propose_warmup(arguments)
+        if method.startswith("threads."):
+            return self._propose_threads(method, arguments)
         shown = json.dumps(arguments, ensure_ascii=False)
         about = CATALOG[method][2].split(".")[0]
         return self._propose(
@@ -410,6 +458,85 @@ class CatalogTools:
             {"method": method, "params": arguments},
             f"{summary} — {about}" + (f" {shown[:160]}" if arguments else ""),
         )
+
+    def _propose_warmup(self, arguments: dict) -> dict:
+        profile_id = arguments.get("profile_id")
+        if arguments.keys() != {"profile_id"} or not isinstance(profile_id, str):
+            raise ToolError("Укажите только profile_id из instagram_warmup.state.")
+        state = self.core("instagram_warmup.state", {})
+        profile = next((row for row in state["profiles"] if row["id"] == profile_id), None)
+        if profile is None:
+            raise ToolError("Выберите существующий профиль Instagram.")
+        settings = WarmupSettings.model_validate(state["settings"]).model_dump()
+        return self._propose("app_call", {
+            "method": IG_WARMUP_START,
+            "params": {
+                "profile_id": profile_id,
+                "expected_profile_name": profile["name"],
+                "expected_settings": settings,
+            },
+            "warmup_review": {"account": profile["name"], **settings},
+        }, "Запустить прогрев Instagram")
+
+    def _propose_threads(self, method: str, arguments: dict) -> dict:
+        keys = {
+            "threads.post_save": {"id", "text", "account_id"},
+            "threads.post_schedule": {"id", "at", "slot"},
+        }.get(method, {"id"})
+        if arguments.keys() - keys:
+            raise ToolError("Параметры должны быть из app_functions.")
+        if "text" in arguments and (
+            not isinstance(arguments["text"], str) or len(arguments["text"]) > 4000
+        ):
+            raise ToolError("text: текст длиной до 4000 символов.")
+        account_id = arguments.get("account_id")
+        if account_id is not None and (type(account_id) is not int or account_id < 1):
+            raise ToolError("account_id: положительное целое число или null.")
+        if method == "threads.post_save" and "id" not in arguments:
+            return self._propose(
+                "app_call", {"method": method, "params": arguments}, "Создать черновик Threads"
+            )
+        post_id = arguments.get("id")
+        if type(post_id) is not int or post_id < 1:
+            raise ToolError("Нужен id сохранённого поста Threads.")
+        state = self.core("threads.state", {})
+        post = next((post for post in state["posts"] if post["id"] == post_id), None)
+        if post is None:
+            raise ToolError("Пост не найден в очереди Threads.")
+        account_id = arguments.get("account_id", post["account_id"])
+        account = next((row for row in state["accounts"] if row["id"] == account_id), None)
+        label = {
+            "threads.post_save": "Изменить пост",
+            "threads.post_schedule": "Запланировать пост",
+            "threads.post_publish_now": "Поставить в очередь сейчас",
+            "threads.post_cancel": "Отменить пост",
+            "threads.post_delete": "Удалить пост",
+        }[method]
+        review = {
+            "text": arguments.get("text", post["text"]),
+            "account": f"@{account['username']}" if account else "Не выбран",
+        }
+        if method == "threads.post_schedule":
+            if arguments.get("slot") is True and "at" not in arguments:
+                review["when"] = "Ближайший слот"
+            elif "slot" not in arguments and isinstance(arguments.get("at"), str):
+                try:
+                    when = datetime.fromisoformat(arguments["at"])
+                    if when.utcoffset() is None:
+                        raise ValueError
+                except ValueError:
+                    raise ToolError("at: ISO-дата со смещением часового пояса.") from None
+                review["when"] = arguments["at"]
+            else:
+                raise ToolError("Укажите либо slot: true, либо at с часовой зоной.")
+        expected = {key: post[key] for key in ("text", "account_id", "status", "updated_at")}
+        return self._propose("app_call", {
+            "method": method,
+            "params": {**arguments, "expected_state": expected, "expected_account": (
+                account["username"] if account else None
+            )},
+            "threads_review": review,
+        }, f"Threads · {label} №{post_id}")
 
     def _execute_catalog(self, kind: str, params: dict) -> str | None:
         if kind != "app_call":
@@ -421,7 +548,14 @@ class CatalogTools:
             arguments = {**self.core("settings.get", {}), **arguments}
         elif method == "instagram_warmup.settings":
             arguments = {**self.core("instagram_warmup.state", {})["settings"], **arguments}
+        elif method == IG_WARMUP_START:
+            if "warmup_review" not in params:
+                raise UserError("Подтверждение устарело. Запросите прогрев в чате заново.")
+            self.core(method, arguments)
+            return "Прогрев запущен. Ход работы — в разделе «Прогрев»."
         result = self.core(method, arguments)
+        if method in {"threads.post_publish_now", "threads.post_schedule"}:
+            return f"Пост №{result['saved']} поставлен в очередь. Публикация ещё не подтверждена."
         brief = ""
         if isinstance(result, dict):
             numbers = {

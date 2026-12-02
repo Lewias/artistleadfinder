@@ -47,8 +47,8 @@ describe('ready assistant without provider setup', () => {
   });
 
   it('opens the chat immediately without model selection', () => {
-    const html = renderToStaticMarkup(<Assistant />);
-    expect(html).toContain('Спросите что угодно');
+    const html = renderToStaticMarkup(<Assistant visible />);
+    expect(html).toContain('aria-label="Сообщение для ассистента"');
     expect(html.match(/<textarea\b/g)).toHaveLength(1);
     expect(html).not.toMatch(/>\s*Задача\s*<\/button>/);
     hasNoSetup(html);
@@ -56,7 +56,7 @@ describe('ready assistant without provider setup', () => {
 
   it('never offers a key or provider form even when unavailable', () => {
     resource.configured = false;
-    const html = renderToStaticMarkup(<Assistant />);
+    const html = renderToStaticMarkup(<Assistant visible />);
     expect(html).toContain('Ассистент временно недоступен');
     expect(html).toContain('Повторить');
     hasNoSetup(html);

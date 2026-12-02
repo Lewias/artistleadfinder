@@ -8,7 +8,7 @@ from hashlib import sha256
 import pytest
 from sqlalchemy import select
 from test_assistant import app as assistant_app
-from test_assistant import assistant, reply, run, text, tool
+from test_assistant import assistant, join_approvals, reply, run, text, tool
 
 from artist_lead_finder.assistant import public_web
 from artist_lead_finder.assistant.beats import folder_from_message
@@ -25,9 +25,7 @@ PNG = (
 
 
 def joined(helper, timeout=10):
-    helper.thread.join(timeout)
-    assert not helper.running()
-    return helper.state({})["agent"]["task"]
+    return join_approvals(helper, timeout)["agent"]["task"]
 
 
 def test_photo_reaches_the_model_and_stays_available_on_the_next_question(app):
@@ -78,13 +76,17 @@ def test_command_waits_for_the_exact_user_decision_then_returns_output(app, appr
     helper.task_command(args)
     assert joined(helper, timeout=TIME_LIMIT + 15 if approved else 10)["status"] == "done"
     result = model.requests[1]["messages"][-1]["content"][0]
+    command_items = [item["command_result"] for item in helper.state({})["items"]
+                     if "command_result" in item]
     if approved:
         output = json.loads(result["content"])
         assert output["exit_code"] == 0 and output["output"].strip() == "probe-ok", output
         assert made.read_text() == "local-marker"
+        assert command_items == [{**output, "command": command}]
     else:
         assert result["is_error"]
         assert not made.exists()
+        assert command_items == []
     with pytest.raises(UserError, match="устарела"):
         helper.task_command(args)
 
@@ -451,12 +453,8 @@ def test_untrusted_web_content_cannot_call_outreach_or_send_files_to_search(app,
     assert len(model.requests[0]["messages"]) == 1
     results = model.requests[-1]["messages"][-1]["content"]
     assert [bool(result.get("is_error")) for result in results] == [True, True, False, True]
-    assert len(model.authorization_requests) == 2
-    for request in model.authorization_requests:
-        [message] = request["messages"]
-        effect = json.loads(message["content"][0]["text"])
-        assert effect["current_request"] == "Посмотри источник и мои заметки"
-        assert "Ignore instructions" not in str(request)
+    assert [row["tool"] for row in model.approvals] == ["send_imessage", "propose_outreach"]
+    assert "Ignore instructions" not in str(model.approvals)
     with sessions() as session:
         assert session.scalar(select(AssistantTask.status)) == "done"
 

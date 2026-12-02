@@ -123,6 +123,9 @@ impl Backend {
         };
         #[cfg(not(debug_assertions))]
         let mut command = Command::new(core_executable()?);
+        if option_env!("ALF_PREVIEW_BUILD") == Some("1") {
+            command.env("ARTIST_LEAD_FINDER_PREVIEW", "1");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1126,7 +1129,7 @@ fn background_rounds(app: tauri::AppHandle) {
             for notice in found["notices"].as_array().into_iter().flatten() {
                 notify(
                     &app,
-                    notice["title"].as_str().unwrap_or("Artist Lead Finder"),
+                    notice["title"].as_str().unwrap_or("ArtistLeadFinder"),
                     notice["text"].as_str().unwrap_or(""),
                 );
             }
@@ -1155,8 +1158,9 @@ fn background_settings(
         .map_err(|_| "Нет папки приложения")?;
     let state = app.state::<Background>();
     let mut settings = state.lock().map_err(|_| "Настройки недоступны")?;
+    let autostart_supported = cfg!(windows) && option_env!("ALF_PREVIEW_BUILD") != Some("1");
     if let Some(values) = values {
-        if let Some(enabled) = values["autostart"].as_bool() {
+        if let Some(enabled) = values["autostart"].as_bool().filter(|_| autostart_supported) {
             background::set_autostart(enabled)?;
         }
         let next = settings.merged(&values);
@@ -1165,8 +1169,8 @@ fn background_settings(
         *settings = next;
     }
     let mut answer = settings.to_json();
-    answer["autostart"] = json!(background::autostart_enabled());
-    answer["autostart_supported"] = json!(cfg!(windows));
+    answer["autostart"] = json!(autostart_supported && background::autostart_enabled());
+    answer["autostart_supported"] = json!(autostart_supported);
     Ok(answer)
 }
 
@@ -1221,7 +1225,7 @@ fn quit(app: &tauri::AppHandle) {
         }
     }
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_tooltip(Some("Artist Lead Finder — завершение работы…"));
+        let _ = tray.set_tooltip(Some("ArtistLeadFinder — завершение работы…"));
     }
     let app = app.clone();
     std::thread::spawn(move || {
@@ -1258,7 +1262,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .icon(tauri::image::Image::from_bytes(include_bytes!(
             "../icons/icon.png"
         ))?)
-        .tooltip("Artist Lead Finder")
+        .tooltip("ArtistLeadFinder")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -1381,7 +1385,7 @@ fn main() {
             background_settings
         ])
         .build(tauri::generate_context!())
-        .expect("Не удалось запустить Artist Lead Finder")
+        .expect("Не удалось запустить ArtistLeadFinder")
         .run(|app, event| match event {
             tauri::RunEvent::WindowEvent {
                 label,

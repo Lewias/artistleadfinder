@@ -1,5 +1,4 @@
-// Sidebar order per channel; `placement: 'footer'` entries sit under the divider at the
-// bottom and are shown in both channels.
+// Channel pages are grouped separately from the chat and workspace-wide data.
 export const pages = [
   {
     id: 'discovery',
@@ -44,7 +43,7 @@ export const pages = [
     eyebrow: 'КОНТАКТЫ',
     title: 'База артистов',
     description: 'Все собранные профили, сигналы и статусы в одном месте.',
-    placement: 'main',
+    placement: 'workspace',
     channel: 'instagram',
   },
   {
@@ -200,12 +199,11 @@ export const pages = [
   },
   {
     id: 'assistant',
-    label: 'Ассистент',
-    eyebrow: 'ИИ',
-    title: 'Ассистент',
-    description:
-      'Задавайте вопросы, ищите информацию в интернете, разбирайте файлы и данные приложения.',
-    placement: 'footer',
+    label: 'Чат',
+    eyebrow: 'РАБОЧАЯ ОБЛАСТЬ',
+    title: 'Чат',
+    description: '',
+    placement: 'workspace',
     channel: 'instagram',
   },
   {
@@ -229,6 +227,8 @@ export const pages = [
 ] as const;
 export type PageId = (typeof pages)[number]['id'];
 export type Channel = (typeof pages)[number]['channel'];
+export const homePage = 'assistant' satisfies PageId;
+export const workspacePages = [homePage, 'leads'].map(id => pages.find(page => page.id === id)!);
 export const channels: { id: Channel; label: string; section: string }[] = [
   { id: 'instagram', label: 'Instagram', section: 'INSTAGRAM' },
   { id: 'imessage', label: 'iMessage', section: 'IMESSAGE' },

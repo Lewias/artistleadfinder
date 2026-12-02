@@ -209,6 +209,11 @@ class InstagramWarmup:
         if identifier not in profiles:
             raise UserError("Выберите существующий аккаунт Instagram.")
         settings = WarmupSettings.model_validate(value["settings"])
+        name = profiles[identifier]["name"]
+        if "expected_profile_name" in params and params["expected_profile_name"] != name:
+            raise UserError("Профиль прогрева изменился. Запросите прогрев в чате заново.")
+        if "expected_settings" in params and params["expected_settings"] != settings.model_dump():
+            raise UserError("Настройки прогрева изменились. Запросите прогрев в чате заново.")
         if settings.messages and not settings.message.strip():
             raise UserError("Задайте текст сообщения в настройках прогрева.")
         if not (settings.messages or settings.follows or settings.likes):
@@ -220,7 +225,7 @@ class InstagramWarmup:
                 raise UserError("Аккаунт приостановлен или ограничен. Проверьте его состояние.")
         value["run"] = {
             "id": uuid.uuid4().hex,
-            "profile_name": profiles[identifier]["name"],
+            "profile_name": name,
             "settings": settings.model_dump(),
             "targets": {
                 "messages": settings.messages,

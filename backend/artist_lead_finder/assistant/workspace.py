@@ -62,6 +62,7 @@ REPORTS = {".txt", ".md", ".json"}
 MAX_BYTES = 2_000_000
 MAX_ROWS = 25_000
 MAX_CHANGE = 12_000
+MAX_PATCH_EDITS = 20
 
 
 def shared_folder(value: str) -> str:
@@ -202,11 +203,13 @@ class TaskWorkspace:
         with file.open("rb") as stream:
             return image_block(stream.read(MAX_IMAGE_BYTES + 1), file.name)
 
-    def _read_text(self, path, allowed) -> tuple[str, bytes]:
+    def _read_text(self, path, allowed, *, single_link=False) -> tuple[str, bytes]:
         file = self._path(path)
         if file.suffix.lower() not in allowed or not file.is_file():
             raise UserError("Файл не найден или его формат не поддерживается.")
         with file.open("rb") as stream:
+            if single_link and os.fstat(stream.fileno()).st_nlink != 1:
+                raise UserError("Файлы с жёсткими ссылками нельзя изменять через file_patch.")
             raw = stream.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise UserError("Файл должен быть не больше 2 МБ.")
@@ -262,26 +265,61 @@ class TaskWorkspace:
         }
 
     def edit(self, path, revision, old_text, new_text) -> dict:
+        self._validate_edit(old_text, new_text)
+        return self._apply_edits(path, revision, [(old_text, new_text)])
+
+    def patch(self, path, revision, edits) -> dict:
+        if not isinstance(edits, list) or not 1 <= len(edits) <= MAX_PATCH_EDITS:
+            raise UserError(f"Укажите от 1 до {MAX_PATCH_EDITS} замен для одного файла.")
+        fragments = []
+        for edit in edits:
+            if not isinstance(edit, dict) or edit.keys() != {"old_text", "new_text"}:
+                raise UserError("Для каждой замены нужны только old_text и new_text.")
+            old_text, new_text = edit["old_text"], edit["new_text"]
+            self._validate_edit(old_text, new_text)
+            fragments.append((old_text, new_text))
+        if any(sum(map(len, side)) > MAX_CHANGE for side in zip(*fragments)):
+            raise UserError(f"Суммарный размер фрагментов каждого вида — до {MAX_CHANGE} символов.")
+        result = self._apply_edits(path, revision, fragments, single_link=True)
+        return {**result, "edit_count": len(fragments)}
+
+    @staticmethod
+    def _validate_edit(old_text, new_text):
         if (
             not isinstance(old_text, str)
             or not 1 <= len(old_text) <= MAX_CHANGE
+            or "\x00" in old_text
             or not isinstance(new_text, str)
             or len(new_text) > MAX_CHANGE
             or "\x00" in new_text
         ):
             raise UserError(f"Для замены укажите фрагменты текста до {MAX_CHANGE} символов.")
+
+    def _apply_edits(self, path, revision, fragments, *, single_link=False) -> dict:
         file = self._path(path)
-        text, raw = self._read_text(path, EDITABLE)
+        text, raw = self._read_text(path, EDITABLE, single_link=single_link)
         if sha256(raw).hexdigest() != revision:
             raise UserError("Файл изменился. Прочитайте его заново перед правкой.")
         # file_read presents logical lines, including for Windows files.
-        newline = "\r\n" if "\r\n" in text and "\n" not in text.replace("\r\n", "") else "\n"
-        old_text = old_text.replace("\r\n", "\n").replace("\n", newline)
-        new_text = new_text.replace("\r\n", "\n").replace("\n", newline)
-        position = text.find(old_text)
-        if position < 0 or position != text.rfind(old_text):
-            raise UserError("Фрагмент должен встречаться ровно один раз. Добавьте контекст.")
-        data = (text[:position] + new_text + text[position + len(old_text) :]).encode("utf-8")
+        crlf = "\r\n"
+        newline = crlf if crlf in text and "\n" not in text.replace(crlf, "") else "\n"
+        # Match every fragment against the same snapshot, not against earlier replacements.
+        spans = []
+        for old_text, new_text in fragments:
+            old_text = old_text.replace(crlf, "\n").replace("\n", newline)
+            new_text = new_text.replace(crlf, "\n").replace("\n", newline)
+            position = text.find(old_text)
+            if position < 0 or position != text.rfind(old_text):
+                raise UserError("Фрагмент должен встречаться ровно один раз. Добавьте контекст.")
+            spans.append((position, position + len(old_text), new_text))
+        parts, cursor = [], 0
+        for start, end, replacement in sorted(spans):
+            if start < cursor:
+                raise UserError("Фрагменты не должны пересекаться.")
+            parts.extend((text[cursor:start], replacement))
+            cursor = end
+        parts.append(text[cursor:])
+        data = "".join(parts).encode("utf-8")
         if raw.startswith(codecs.BOM_UTF8):
             data = codecs.BOM_UTF8 + data
         if len(data) > MAX_BYTES:
@@ -291,7 +329,7 @@ class TaskWorkspace:
                 temporary = Path(directory) / file.name
                 temporary.write_bytes(data)
                 temporary.chmod(stat.S_IMODE(file.stat().st_mode))
-                if self._read_text(path, EDITABLE)[1] != raw:
+                if self._read_text(path, EDITABLE, single_link=single_link)[1] != raw:
                     raise UserError("Файл изменился. Прочитайте его заново перед правкой.")
                 temporary.replace(self._path(path))
         return {

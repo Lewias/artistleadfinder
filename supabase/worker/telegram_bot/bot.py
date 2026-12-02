@@ -29,6 +29,7 @@ API = "https://api.telegram.org"
 # Short, so an answer the app has written reaches the chat within a few seconds.
 POLL_SECONDS = 3
 CODE = re.compile(r"^[0-9A-F]{10}$")
+REVIEW = re.compile(r"^review:([yn]):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$")
 MAX_CODE_TRIES = 5
 MAX_QUESTION = 4000
 # Telegram's limit for one message is 4096 characters.
@@ -54,7 +55,8 @@ HELP = (
     "Просто напишите вопрос — например «Кто ждёт ответа в iMessage?» или «Кому стоит "
     "написать сегодня?». Ассистент работает в приложении на вашем компьютере, поэтому "
     "отвечает, пока приложение запущено; иначе вопрос подождёт (до суток).\n\n"
-    "Сообщения артистам ассистент только готовит: отправить их можно кнопкой в приложении.\n\n"
+    "Если ассистент покажет карточку, нажмите «Подтвердить» или «Отклонить». "
+    "Некоторые действия подтверждаются только в приложении.\n\n"
     "/new — начать новый чат (ассистент забудет прошлый разговор)\n"
     "/unlink — отвязать этот чат"
 )
@@ -213,7 +215,7 @@ class Bot:
         log.info("telegram_bot_started")
 
     def poll(self) -> None:
-        params = {"timeout": POLL_SECONDS, "allowed_updates": ["message"]}
+        params = {"timeout": POLL_SECONDS, "allowed_updates": ["message", "callback_query"]}
         if self.offset is not None:
             params["offset"] = self.offset
         for update in self.telegram.call("getUpdates", **params) or []:
@@ -247,6 +249,9 @@ class Bot:
     # ---------- updates ----------
 
     def handle(self, update: dict) -> None:
+        if query := update.get("callback_query"):
+            self.review_click(query)
+            return
         message = update.get("message") or {}
         chat = message.get("chat") or {}
         if chat.get("type") != "private":
@@ -256,6 +261,37 @@ class Bot:
                 self.send(chat["id"], "Я понимаю только текст. Напишите вопрос словами.")
             return
         self.command(chat["id"], message["text"].strip(), message.get("from") or {})
+
+    def review_click(self, query: dict) -> None:
+        message = query.get("message") or {}
+        chat = message.get("chat") or {}
+        chat_id = chat.get("id")
+        match = REVIEW.fullmatch(str(query.get("data") or ""))
+        status = "Карточка устарела, уже обработана или принадлежит другому чату."
+        if (match and chat.get("type") == "private" and type(chat_id) is int
+                and (query.get("from") or {}).get("id") == chat_id
+                and (owner := self.owner_of(chat_id))):
+            decided = self.rows(
+                "update public.tg_reviews v set approved = %s "
+                "from public.tg_requests q join public.tg_links l on l.owner_id = q.owner_id "
+                "and l.chat_id = q.chat_id "
+                "where v.request_id = q.id and q.owner_id = %s and q.chat_id = %s "
+                "and v.id = %s and v.linked_at = l.linked_at and v.expires_at > now() "
+                "and v.approved is null and v.shown_at is not null returning v.id",
+                (match[1] == "y", owner, chat_id, match[2]),
+            )
+            if decided:
+                status = "Решение принято. Жду ответ приложения."
+                try:
+                    self.telegram.call("editMessageReplyMarkup", chat_id=chat_id,
+                                       message_id=message.get("message_id"),
+                                       reply_markup={"inline_keyboard": []})
+                except TelegramError:
+                    pass
+        try:
+            self.telegram.call("answerCallbackQuery", callback_query_id=query["id"], text=status)
+        except TelegramError:
+            pass
 
     def command(self, chat_id: int, text: str, sender: dict) -> None:
         word, _, rest = text.partition(" ")
@@ -366,6 +402,7 @@ class Bot:
 
     def tick(self) -> None:
         self.deliver()
+        self.deliver_reviews()
         self.expire()
         for row in self.rows(
             "select distinct chat_id from public.tg_requests where status = 'taken'"
@@ -375,8 +412,10 @@ class Bot:
     def deliver(self) -> None:
         """Answers the app has written go to their chats, each once."""
         answers = self.rows(
-            "select id, chat_id, answer from public.tg_requests where status = 'answered' "
-            "order by id limit 20"
+            "select q.id, q.chat_id, q.answer, q.owner_id, l.linked_at <= q.created_at as linked "
+            "from public.tg_requests q left join public.tg_links l on "
+            "l.owner_id = q.owner_id and l.chat_id = q.chat_id "
+            "where q.status = 'answered' order by q.id limit 20"
         )
         for row in answers:
             # Marked first: a message Telegram refuses is not tried again and again.
@@ -384,7 +423,37 @@ class Bot:
                 "update public.tg_requests set status = 'sent', sent_at = now() where id = %s",
                 (row["id"],),
             )
-            self.send(row["chat_id"], row["answer"] or "Ассистент ничего не ответил.")
+            if row["linked"] and self.owner_of(row["chat_id"]) == str(row["owner_id"]):
+                self.send(row["chat_id"], row["answer"] or "Ассистент ничего не ответил.")
+
+    def deliver_reviews(self) -> None:
+        reviews = self.rows(
+            "select v.id, v.preview, v.shown_at, v.result, v.approved, q.chat_id, q.owner_id "
+            "from public.tg_reviews v join public.tg_requests q on q.id = v.request_id "
+            "join public.tg_links l on l.owner_id = q.owner_id and l.chat_id = q.chat_id "
+            "and l.linked_at = v.linked_at where q.status = 'sent' and ("
+            "(v.result is not null and v.sent_at is null) or "
+            "(v.shown_at is null and v.expires_at > now()) or "
+            "(v.approved is not null and v.result is null and v.sent_at is null "
+            "and v.expires_at < now() - interval '12 minutes')) "
+            "order by (v.result is null), v.expires_at, v.id limit 20"
+        )
+        for row in reviews:
+            active = self.owner_of(row["chat_id"]) == str(row["owner_id"])
+            if row["result"] is not None or row["shown_at"] is not None:
+                self.rows(
+                    "update public.tg_reviews set sent_at = now() where id = %s", (row["id"],)
+                )
+                if active:
+                    self.send(row["chat_id"], row["result"] or (
+                        "Приложение не подтвердило результат. Проверьте задачу в ArtistLeadFinder."
+                    ))
+                continue
+            self.rows("update public.tg_reviews set shown_at = now() where id = %s", (row["id"],))
+            if active:
+                buttons = [[{"text": label, "callback_data": f"review:{decision}:{row['id']}"}
+                            for label, decision in (("Подтвердить", "y"), ("Отклонить", "n"))]]
+                self.send(row["chat_id"], row["preview"], {"inline_keyboard": buttons})
 
     def expire(self) -> None:
         """A question the app took and dropped is reported; one nobody took in a day is not."""
@@ -400,6 +469,7 @@ class Bot:
             "where status = 'new' and created_at < now() - %s::interval",
             (QUESTION_WAIT,),
         )
+        self.rows("delete from public.tg_reviews where expires_at < now() - interval '24 hours'")
 
 
 def main() -> None:

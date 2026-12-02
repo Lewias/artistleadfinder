@@ -31,7 +31,9 @@ def application_data_dir() -> Path:
     override = os.environ.get(DATA_DIR_ENV)
     if override:
         return Path(override)
-    return user_data_path("ArtistLeadFinder", appauthor=False, roaming=False)
+    preview = os.environ.get("ARTIST_LEAD_FINDER_PREVIEW") == "1"
+    name = "ArtistLeadFinderPreview" if preview else "ArtistLeadFinder"
+    return user_data_path(name, appauthor=False, roaming=False)
 
 
 def open_database(path: Path | None = None) -> tuple[Engine, sessionmaker[Session]]:

@@ -136,7 +136,73 @@ def test_a_question_from_telegram_is_answered_by_the_assistant(server, make):
     assert app.bridge.run_once() == 0
 
 
-def test_suggested_imessage_text_stays_in_telegram_and_crm_actions_run(server, make):
+def decide_in_verse(app, tool_name, approved):
+    assistant = app.runtime.service.assistant
+    task = app.runtime.call("assistant.state", {})["agent"]["task"]
+    assert task["status"] == "waiting" and task["approval"]["tool"] == tool_name
+    app.runtime.call("assistant.task_approval", {
+        "id": task["id"], "approval_id": task["approval"]["id"], "approved": approved,
+    })
+    assistant.thread.join(10)
+    assert not assistant.running()
+    return app.runtime.call("assistant.state", {})
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_telegram_decides_its_own_imessage_without_using_the_desktop_button(server, make, approved):
+    app = make(script=[
+        reply(tool("send_imessage", handle=JAY, text="Точный текст", reason="ответ")),
+        reply(text("Обработано."), stop="end_turn"),
+    ])
+    service = app.runtime.service
+    service.assistant.mac_send.transport.enabled = False
+    app.link()
+    request = server.tg_ask(app.user, "Поставь ответ Jay в очередь iPhone")
+    app.bridge.run_once()
+    [review] = request.get("reviews", [])
+    assert JAY in review["preview"] and "Точный текст" in review["preview"]
+    assert not service.imessage.state()["jobs"]
+    server.tg_decide(request, review["id"], approved)
+    app.bridge.run_once()
+    assert bool(service.imessage.state()["jobs"]) is approved
+    expected = "Подтверждение принято" if approved else "отклонено"
+    assert expected in review["result"]
+    app.bridge.run_once()
+    assert len(service.imessage.state()["jobs"]) == int(approved)
+
+
+def test_telegram_button_cannot_repeat_an_action_already_rejected_on_desktop(server, make):
+    app = make(script=[
+        reply(tool("send_imessage", handle=JAY, text="Точный текст", reason="ответ")),
+        reply(text("Отклонено."), stop="end_turn"),
+    ])
+    service = app.runtime.service
+    service.assistant.mac_send.transport.enabled = False
+    app.link()
+    request = server.tg_ask(app.user, "Поставь ответ Jay в очередь iPhone")
+    app.bridge.run_once()
+    [review] = request["reviews"]
+    decide_in_verse(app, "send_imessage", False)
+    server.tg_decide(request, review["id"], True)
+    app.bridge.run_once()
+    assert "уже обработано или устарело" in review["result"]
+    assert not service.imessage.state()["jobs"]
+
+
+def test_telegram_never_exposes_a_local_command_approval(server, make, tmp_path):
+    app = make(script=[reply(tool("run_command", command="echo never-run"))])
+    app.runtime.call("assistant.task_workspace", {"path": str(tmp_path)})
+    app.link()
+    request = server.tg_ask(app.user, "Предложи команду, не запускай")
+    app.bridge.run_once()
+    task = app.runtime.call("assistant.state", {})["agent"]["task"]
+    assert task["command"]["command"] == "echo never-run" and task["status"] == "waiting"
+    assert not request.get("reviews")
+    assert "ждёт подтверждения в чате ArtistLeadFinder" in request["answer"]
+    assert "echo never-run" not in request["answer"]
+
+
+def test_telegram_can_decline_a_send_and_confirm_a_crm_write_in_verse(server, make):
     app = make(
         script=[
             reply(
@@ -152,23 +218,26 @@ def test_suggested_imessage_text_stays_in_telegram_and_crm_actions_run(server, m
             reply(text("Для Jay: yo want the pack. Создал контакт Lil Test."), stop="end_turn"),
         ]
     )
-    app.claude.authorize = lambda effect: effect["proposed_effect"]["tool"] == "propose_crm_contact"
     app.link()
     request = server.tg_ask(app.user, "предложи ответ Jay и заведи Lil Test")
     app.bridge.run_once()
-    answer = request["answer"]
-    assert answer == "Для Jay: yo want the pack. Создал контакт Lil Test."
-    assert "«Выполнить»" not in answer and "Lil Test" in answer
-    # The contact is created at once; asking for wording cannot send iMessage.
-    state = app.runtime.call("assistant.state", {})
-    assert state["chat_sends"] == []
-    assert [action["status"] for action in state["actions"]] == ["done"]
+    assert "Проверьте карточку ниже" in request["answer"]
     service = app.runtime.service
+    assert not service.crm.contacts({"crm": "imessage", "search": "Lil"})["items"]
+    assert len(app.claude.requests) == 1
+    state = decide_in_verse(app, "send_imessage", False)
+    assert state["chat_sends"] == []
     assert not service.imessage.state()["workspace"]["recipients"]
-    assert service.crm.contacts({"crm": "imessage", "search": "Lil"})["items"]
+    assert not service.crm.contacts({"crm": "imessage", "search": "Lil"})["items"]
+    state = decide_in_verse(app, "propose_crm_contact", True)
+    assert state["agent"]["task"]["status"] == "done" and not state["chat_sends"]
+    assert [action["status"] for action in state["actions"]] == ["done"]
+    assert state["items"][-1]["text"] == "Для Jay: yo want the pack. Создал контакт Lil Test."
+    assert len(service.crm.contacts({"crm": "imessage", "search": "Lil"})["items"]) == 1
+    assert len(app.claude.requests) == 2
 
 
-def test_telegram_send_command_queues_imessage_for_iphone_without_a_button(server, make):
+def test_telegram_send_command_queues_imessage_for_iphone_after_verse_approval(server, make):
     app = make(
         script=[
             reply(tool("send_imessage", handle=JAY, text="yo want the pack", reason="ответ")),
@@ -182,8 +251,12 @@ def test_telegram_send_command_queues_imessage_for_iphone_without_a_button(serve
 
     assert app.bridge.run_once() == 1
 
-    assert request["answer"] == "Сообщение для Jay в очереди iPhone."
-    state = assistant.state({})
+    assert "Проверьте карточку ниже" in request["answer"]
+    assert not assistant.state({})["chat_sends"]
+    assert not app.runtime.service.imessage.state()["jobs"]
+    state = decide_in_verse(app, "send_imessage", True)
+    assert state["agent"]["task"]["status"] == "done"
+    assert state["items"][-1]["text"] == "Сообщение для Jay в очереди iPhone."
     [message] = state["chat_sends"]
     assert message["campaign_id"] is not None
     [job] = app.runtime.service.imessage.state()["jobs"]

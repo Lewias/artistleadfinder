@@ -54,13 +54,10 @@ def test_chat_can_observe_act_and_verify_without_reusing_refs(app, monkeypatch, 
     assert value == "draft"
     assert [args[0] for args, _stdin in calls].count("set-value") == 1
     assert all(args[0] != "click" for args, _stdin in calls)
-    assert len(model.authorization_requests) == 2
-    request = model.authorization_requests[0]
-    effect = json.loads(request["messages"][0]["content"][0]["text"])["proposed_effect"]
-    assert effect == {
-        "tool": "desktop_access",
-        "input": {"app": "Editor", "window": "Untitled"},
-    }
+    assert len(model.approvals) == 2
+    approval = model.approvals[0]
+    assert approval["tool"] == "desktop_access"
+    assert approval["params"] == {"app": "Editor", "window": "Untitled"}
     assert model.requests[3]["messages"][-1]["content"][0]["is_error"]
     assert model.requests[5]["messages"][-1]["content"][0]["is_error"]
     checked = json.loads(model.requests[-1]["messages"][-1]["content"][0]["content"])

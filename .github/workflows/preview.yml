@@ -1,0 +1,110 @@
+name: Desktop Preview
+
+on:
+  push:
+    branches: [preview/chat-telegram]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows-x64
+            arch: x86_64
+          - runner: macos-26
+            platform: macos-arm64
+            arch: arm64
+          - runner: macos-26-intel
+            platform: macos-x64
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      ALF_PREVIEW_BUILD: '1'
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      PREVIEW_PLATFORM: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: preview-${{ matrix.platform }}
+      - name: Set up dependencies
+        run: |
+          python -c 'import os, platform; assert platform.machine().lower().replace("amd64", "x86_64") == os.environ["EXPECTED_ARCH"]'
+          python -m venv .venv
+          if [ "$RUNNER_OS" = Windows ]; then
+            PY=.venv/Scripts/python.exe
+          else
+            PY=.venv/bin/python
+          fi
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          "$PY" -m pip install -r backend/requirements-lock.txt
+          "$PY" -m pip install -e backend --no-deps
+          if [ "$RUNNER_OS" = Windows ]; then
+            PLAYWRIGHT_BROWSERS_PATH=0 "$PY" -m playwright install chromium --no-shell
+          fi
+          npm ci
+      - name: Test Preview functionality
+        run: |
+          "$PY" -m ruff check backend supabase/worker
+          "$PY" -m pytest -q -p no:cacheprovider backend/tests/test_assistant*.py backend/tests/test_telegram.py backend/tests/test_send.py
+          npm run typecheck
+          npm test
+      - name: Freeze core without shared credentials
+        run: '"$PY" scripts/build-core.py'
+      - name: Build Windows desktop and verify portable archive
+        if: runner.os == 'Windows'
+        run: |
+          npm run desktop:build -- --ci --no-bundle --config src-tauri/tauri.preview.conf.json
+          "$PY" scripts/package-preview-windows.py
+      - name: Build macOS DMG and verify its embedded core
+        if: runner.os == 'macOS'
+        run: |
+          npm run desktop:build -- --ci --bundles app,dmg --config src-tauri/tauri.preview.conf.json
+          shopt -s nullglob
+          dmgs=(src-tauri/target/release/bundle/dmg/*.dmg)
+          test "${#dmgs[@]}" = 1
+          mount=$(mktemp -d)
+          hdiutil attach "${dmgs[0]}" -nobrowse -readonly -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/ArtistLeadFinder Preview.app"
+          core="$app/Contents/Resources/core/artist-core"
+          test -x "$core"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = com.artistleadfinder.desktop.preview
+          lipo -verify_arch "$EXPECTED_ARCH" "$core"
+          codesign --verify --verbose "$core"
+          "$PY" scripts/smoke-sidecar.py "$core"
+          mkdir -p artifacts
+          cp "${dmgs[0]}" "artifacts/ArtistLeadFinder-Preview-${PREVIEW_PLATFORM}.dmg"
+      - name: Save verified preview package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArtistLeadFinder-Preview-${{ matrix.platform }}
+          path: artifacts/ArtistLeadFinder-Preview-${{ matrix.platform }}.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

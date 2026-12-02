@@ -3,6 +3,7 @@
 Usage: .venv/Scripts/python scripts/ui-preview.py OUT_DIR [WIDTH HEIGHT] [PAGE_LABEL ...]
 Runs the Vite dev server, replaces window.__TAURI_INTERNALS__ with fixtures,
 and saves one PNG per navigation entry (plus full-page variants).
+Set ALF_PREVIEW_CHECK_CHAT=1 for the chat workspace smoke test and startup PNG.
 """
 
 import json
@@ -13,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 5199
@@ -335,6 +336,7 @@ CORE["autopilot.state"] = {
     "scout_found": 13, "sent": 0, "total": 0,
 }
 CORE["inbox.state"] = {"scan": None, "findings": [], "counts": {"new": 0, "added": 0, "hidden": 0}}
+CORE["outreach.followups"] = {"total": 0, "counts": {}, "items": []}
 
 CORE["assistant.state"] = {
     "configured": True, "running": True, "step": "Ищу в CRM", "error": "",
@@ -448,6 +450,102 @@ def wait_port(port, timeout=60):
     raise RuntimeError("Vite did not start")
 
 
+def check_chat_workspace(page, out):
+    main = page.get_by_role("main")
+    chat = page.get_by_role("navigation", name="Рабочая область")
+    expect(main.get_by_role("heading", name="Чат", exact=True)).to_be_visible(timeout=5000)
+    chat_button = chat.get_by_role("button", name="Чат", exact=True)
+    expect(chat_button).to_have_attribute("aria-current", "page")
+    tools = page.get_by_role("button", name="Инструменты", exact=True)
+    expect(tools).to_have_attribute("aria-expanded", "false")
+    channel = page.get_by_role("combobox", name="Канал")
+    expect(channel).to_be_visible()
+    assert channel.bounding_box()["y"] < chat_button.bounding_box()["y"], "Channel must be above chat"
+    composer = main.get_by_role("textbox", name="Сообщение для ассистента")
+    expect(composer).to_be_editable()
+    form = main.locator(".assistant-ask")
+    controls = [
+        form.get_by_role("button", name="Выбрать папку", exact=True),
+        form.get_by_role("button", name="Прикрепить изображение", exact=True),
+        form.get_by_role("button", name="Отправить", exact=True),
+    ]
+    field = composer.bounding_box()
+    assert field is not None
+    field_center = field["y"] + field["height"] / 2
+    for control in controls:
+        box = control.bounding_box()
+        assert box is not None and abs(box["y"] + box["height"] / 2 - field_center) <= 1, (
+            "Composer text and buttons must share one centerline"
+        )
+        assert abs(box["height"] - field["height"]) <= 1, "Empty composer must fit a single row"
+    expect(main.get_by_text("Сервису модели передаются сообщения чата", exact=False)).to_have_count(0)
+    expect(page.locator(".sidebar .brand-name")).to_have_text("ArtistLeadFinder")
+    expect(page.locator(".topbar .alf-location")).to_contain_text("ArtistLeadFinder")
+    expect(page).to_have_title("ArtistLeadFinder")
+    expect(page.locator(".sidebar .brand-logo")).to_have_js_property("complete", True)
+    assert page.locator(".sidebar .brand-logo").evaluate("image => image.naturalWidth") > 0
+    composer.fill("Первая строка\nВторая строка\nТретья строка")
+    assert composer.bounding_box()["height"] > field["height"], "Multiline draft must expand the field"
+    composer.fill("")
+    page.screenshot(path=str(out / "chat-home.png"))
+
+    question = "Покажи новых артистов из базы"
+    answer = "Проверочный ответ из тестового RPC"
+    main.get_by_role("button", name=question, exact=True).click()
+    expect(composer).to_be_focused()
+    expect(composer).to_have_value(question)
+    expect(main.get_by_text(answer, exact=True)).to_have_count(0)
+    chat.get_by_role("button", name="База артистов").click()
+    expect(main.get_by_role("heading", name="База артистов", exact=True)).to_be_visible()
+    expect(composer).not_to_be_visible()
+    channel.click()
+    page.get_by_role("option", name="Email", exact=True).click()
+    expect(chat_button).to_be_visible()
+    chat_button.click()
+    expect(composer).to_have_value(question)
+    composer.press("Enter")
+    expect(main.get_by_text(question, exact=True)).to_be_visible()
+    expect(main.get_by_text(answer, exact=True)).to_be_visible()
+    output = main.get_by_text("Вывод команды", exact=True)
+    expect(output).to_be_visible()
+    output.click()
+    expect(main.get_by_text("mock-command-ok", exact=True)).to_be_visible()
+    expect(main.get_by_role("heading", name="Действия", exact=True)).to_have_count(0)
+    expect(main.get_by_text("Старое выполненное действие", exact=True)).to_have_count(0)
+    feed = main.locator(".assistant-feed")
+    review = feed.get_by_role("article").filter(has_text="Threads · Запланировать пост №7")
+    expect(review.get_by_text("Аккаунт: @test_artist", exact=True)).to_be_visible()
+    expect(review.get_by_text("Когда: Ближайший слот", exact=True)).to_be_visible()
+    expect(review.get_by_text("Тестовый черновик", exact=True)).to_be_visible()
+    expect(review.get_by_role("button", name="Выполнить", exact=True)).to_be_visible()
+    page.screenshot(path=str(out / "chat-confirmation.png"))
+    review.get_by_role("button", name="Выполнить", exact=True).click()
+    expect(review).to_have_count(0)
+    expect(page.get_by_text("Пост поставлен в очередь (тест)", exact=True)).to_be_visible()
+    second = feed.get_by_role("article").filter(has_text="Запустить прогрев Instagram")
+    expect(second.get_by_text("Профиль: Тестовый Instagram", exact=True)).to_be_visible()
+    expect(second.get_by_text("Лимиты: сообщения — 2, лайки — 1, подписки — 0", exact=True)).to_be_visible()
+    expect(second.get_by_text("Поиск: тестовая фраза", exact=True)).to_be_visible()
+    expect(second.get_by_text("Тестовый текст прогрева", exact=True)).to_be_visible()
+    expect(second.get_by_role("button", name="Запустить прогрев", exact=True)).to_be_visible()
+    second.get_by_role("button", name="Отклонить", exact=True).click()
+    expect(second).to_have_count(0)
+    expect(page.get_by_text("Запрос отклонён", exact=True)).to_be_visible()
+    effect = feed.get_by_role("region", name="Подтверждение действия")
+    expect(effect.get_by_text("Изменить тестовую CRM", exact=True)).to_be_visible()
+    expect(effect.get_by_text("qa@example.invalid", exact=False)).to_be_visible()
+    effect.get_by_role("button", name="Подтвердить", exact=True).click()
+    expect(effect).to_have_count(0)
+    expect(main.get_by_text("Локальная операция подтверждена", exact=True)).to_be_visible()
+    expect(composer).to_have_value("")
+    expect(chat.get_by_role("button", name="База артистов")).to_be_visible()
+    tools.click()
+    expect(page.get_by_role("navigation", name="Инструменты канала").get_by_role(
+        "button", name="Прогрев", exact=True
+    )).to_be_visible()
+    print("Chat workspace: navigation, draft, output, inline approval and denial passed")
+
+
 def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
@@ -465,9 +563,80 @@ def main():
             page = browser.new_page(viewport={"width": width, "height": height}, color_scheme="dark")
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
-            page.add_init_script(MOCK)
+            check_chat = os.environ.get("ALF_PREVIEW_CHECK_CHAT") == "1"
+            mock = MOCK
+            if check_chat:
+                # Exercise the actual frontend contract without calling a model or live services.
+                mock += """
+                (() => {
+                  const tauri = window.__TAURI_INTERNALS__;
+                  const invoke = tauri.invoke;
+                  let state;
+                  tauri.invoke = async (cmd, args) => {
+                    if (cmd === 'core_request' && args.method === 'assistant.state') {
+                      state ??= { ...await invoke(cmd, args), running: false,
+                        items: [], actions: [], sends: [], chat_sends: [] };
+                      return structuredClone(state);
+                    }
+                    if (cmd === 'core_request' && args.method === 'assistant.ask') {
+                      if (args.params.text !== 'Покажи новых артистов из базы') {
+                        throw new Error('Unexpected chat smoke RPC payload');
+                      }
+                      state.items = [{ kind: 'user', text: args.params.text },
+                        {kind: 'tool', text: 'Команда завершилась с кодом 0',
+                          command_result: {command: 'echo mock-command-ok', directory: 'C:/Work',
+                            exit_code: 0, output: 'mock-command-ok', truncated: false}},
+                        { kind: 'assistant', text: 'Проверочный ответ из тестового RPC' }];
+                      state.actions = [
+                        {id: 6, status: 'done', summary: 'Старое выполненное действие', result: '', done_at: null},
+                        {id: 7, kind: 'app_call', status: 'pending',
+                        summary: 'Threads · Запланировать пост №7', result: '', done_at: null,
+                        threads_review: {account: '@test_artist', when: 'Ближайший слот',
+                          text: 'Тестовый черновик'}},
+                        {id: 8, kind: 'app_call', status: 'pending',
+                          summary: 'Запустить прогрев Instagram', result: '', done_at: null,
+                          warmup_review: {account: 'Тестовый Instagram', queries: ['тестовая фраза'],
+                            message: 'Тестовый текст прогрева', messages: 2, likes: 1, follows: 0,
+                            delay_seconds: 20}}];
+                      return structuredClone(state);
+                    }
+                    if (cmd === 'core_request' && args.method === 'assistant.action_run' && args.params.id === 7) {
+                      state.actions[1] = { ...state.actions[1], status: 'done',
+                        result: 'Пост поставлен в очередь (тест)' };
+                      return structuredClone(state);
+                    }
+                    if (cmd === 'core_request' && args.method === 'assistant.action_reject' && args.params.id === 8) {
+                      state.actions = state.actions.filter(action => action.id !== 8);
+                      state.agent = {workspace: null, task: {id: 42, status: 'waiting', steps: 1,
+                        error: '', waiting_for: null, waiting_kind: null, command: null,
+                        approval: {id: 'review-42', title: 'Изменить тестовую CRM',
+                          tool: 'propose_app_action', params: {method: 'crm.save',
+                            params: {name: 'QA', email: 'qa@example.invalid'}}}}};
+                      return structuredClone(state);
+                    }
+                    if (cmd === 'core_request' && args.method === 'assistant.task_approval') {
+                      if (args.params.id !== 42 || args.params.approval_id !== 'review-42' ||
+                          args.params.approved !== true) throw new Error('Wrong approval');
+                      state.agent.task.status = 'done';
+                      state.agent.task.approval = null;
+                      state.items.push({kind: 'assistant', text: 'Локальная операция подтверждена'});
+                      return structuredClone(state);
+                    }
+                    return invoke(cmd, args);
+                  };
+                })();
+                """
+            page.add_init_script(mock)
             page.goto(f"http://127.0.0.1:{PORT}/", wait_until="networkidle", timeout=90000)
+            if check_chat:
+                check_chat_workspace(page, out)
+                if errors:
+                    raise RuntimeError(f"Browser errors during chat smoke: {errors}")
+                return
             page.wait_for_timeout(800)
+            tools = page.get_by_role("button", name="Инструменты", exact=True)
+            if tools.get_attribute("aria-expanded") == "false":
+                tools.click()
             labels = page.eval_on_selector_all(
                 "nav button", "els => els.map(e => e.innerText.split('\\n')[0].trim())")
             print("nav:", labels)
@@ -476,6 +645,9 @@ def main():
                     continue
                 page.locator("nav button").nth(index).click()
                 page.wait_for_timeout(700)
+                crash = page.locator(".crash-panel h2")
+                if crash.is_visible():
+                    raise RuntimeError(f"Preview of {label!r} failed: {crash.inner_text()}")
                 slug = f"{index:02d}"
                 if os.environ.get("ALF_PREVIEW_OPEN_DETAILS"):
                     # Show collapsed sections (settings, metrics) in the screenshots.
@@ -496,7 +668,7 @@ def main():
                     page.screenshot(path=str(out / f"{slug}-part{part}.png"))
             if not only:
                 # Interaction states: bulk source input and the lead drawer.
-                page.locator("nav button").nth(0).click()
+                page.get_by_role("button", name="Парсер и рассылка", exact=True).click()
                 page.wait_for_timeout(500)
                 page.eval_on_selector(".main", "el => el.scrollTo(0, 0)")
                 page.locator("text=Массовый").first.click(force=True)

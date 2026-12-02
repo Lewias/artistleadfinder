@@ -1,0 +1,6 @@
+{
+  "productName": "ArtistLeadFinder Preview",
+  "identifier": "com.artistleadfinder.desktop.preview",
+  "bundle": { "createUpdaterArtifacts": false },
+  "plugins": { "updater": { "endpoints": [] } }
+}

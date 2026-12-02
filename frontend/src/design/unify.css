@@ -56,6 +56,73 @@
   flex: 1;
   text-overflow: clip;
 }
+.alf-ui .sidebar > .alf-workspace-nav {
+  display: grid;
+  gap: var(--alf-space-1);
+  flex: none;
+  margin-bottom: var(--alf-space-4);
+}
+.alf-ui .sidebar > .alf-channel-dropdown {
+  position: static;
+  flex: none;
+  width: 100%;
+  margin-bottom: var(--alf-space-4);
+  padding: var(--alf-space-2);
+  background: var(--alf-surface-panel);
+  border: 1px solid var(--alf-border);
+  border-radius: var(--alf-radius-sm);
+}
+.alf-ui.sidebar-collapsed .sidebar > .alf-channel-dropdown {
+  display: none;
+}
+.assistant-command-result {
+  border: 1px solid var(--alf-border-strong);
+  border-radius: var(--alf-radius);
+  padding: var(--alf-space-3);
+  color: var(--alf-secondary);
+  background: var(--alf-surface-panel);
+  min-width: 0;
+}
+.assistant-command-result summary {
+  cursor: pointer;
+  color: var(--alf-text);
+}
+.assistant-command-result pre {
+  margin: var(--alf-space-2) 0 0;
+  font-variant-ligatures: none;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.assistant-command-result small {
+  display: block;
+  margin-top: var(--alf-space-2);
+  overflow-wrap: anywhere;
+}
+.assistant-thread-review {
+  display: grid;
+  gap: var(--alf-space-1);
+  overflow-wrap: anywhere;
+}
+.alf-chat-view .assistant-empty-title {
+  margin: 0 0 var(--alf-space-2);
+  font-size: clamp(24px, 3vw, 36px);
+  letter-spacing: -0.035em;
+}
+.alf-chat-view .assistant-empty > p {
+  margin: 0 0 var(--alf-space-6);
+  color: var(--alf-secondary);
+}
+.alf-chat-view .assistant-suggestions {
+  max-width: 580px;
+  margin-inline: auto;
+}
+.alf-chat-view .assistant-suggestions button {
+  min-height: 44px;
+  color: var(--alf-secondary);
+}
 .alf-sidebar-toggle kbd {
   margin-left: auto;
   padding: 0 var(--alf-space-1);

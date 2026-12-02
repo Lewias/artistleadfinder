@@ -58,7 +58,8 @@ def main() -> None:
     # Private packaging input, ignored by Git. Never print its contents.
     private = ROOT / "build/private"
     bundled = private / "alf_bundled_provider.py"
-    shared_key = os.environ.get("ALF_BUNDLED_OPENCODE_KEY", "").strip()
+    preview = os.environ.get("ALF_PREVIEW_BUILD") == "1"
+    shared_key = "" if preview else os.environ.get("ALF_BUNDLED_OPENCODE_KEY", "").strip()
     if shared_key:
         private.mkdir(parents=True, exist_ok=True)
         bundled.write_text(
@@ -90,7 +91,7 @@ def main() -> None:
             "backend",
             *(
                 ["--paths", str(private), "--hidden-import", "alf_bundled_provider"]
-                if bundled.is_file()
+                if not preview and bundled.is_file()
                 else []
             ),
             *desktop_files,
@@ -129,6 +130,7 @@ def main() -> None:
     executable = (
         ROOT / "src-tauri/core" / name / (name + (".exe" if os.name == "nt" else ""))
     )
+
     subprocess.run(
         [sys.executable, str(ROOT / "scripts/smoke-sidecar.py"), str(executable)],
         check=True,

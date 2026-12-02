@@ -7,9 +7,8 @@ from urllib.parse import urlsplit
 
 import pytest
 from test_assistant import app as assistant_app
-from test_assistant import assistant, reply, text, tool
+from test_assistant import assistant, join_approvals, reply, text, tool
 
-from artist_lead_finder.assistant.service import AUTHORIZATION_SYSTEM
 from artist_lead_finder.chromium_runtime import Window
 
 app = assistant_app
@@ -71,7 +70,7 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
     fixed = model.messages.create
 
     def think(**request):
-        if model.script or request["system"] == AUTHORIZATION_SYSTEM:
+        if model.script:
             return fixed(**request)
         model.requests.append(request)
         tools = {spec["name"] for spec in request["tools"]}
@@ -138,17 +137,14 @@ def test_chat_reads_direct_by_observing_and_clicking_in_its_own_tab(app, monkeyp
         helper.thread.join(3)
         pytest.skip("Bundled Chromium is not installed")
     assert helper.shell_result({"request_id": job["request_id"]}) == {"ok": True}
-    helper.thread.join(18)
-    assert not helper.running()
-    state = helper.state({})
+    state = join_approvals(helper, 18)
     assert state["agent"]["task"]["status"] == "done", state["agent"]
     assert state["items"][-1]["text"] == "Jay спрашивает цену."
     assert runtime.windows[PROFILE].page.url == HOME
     assert runtime.agent_tab.page.url.endswith("/direct/t/218/")
     names = [item["text"] for item in state["items"] if item["kind"] == "tool"]
     assert "Прокручиваю страницу" in names
-    [permission_check] = model.authorization_requests
-    effect = json.loads(permission_check["messages"][0]["content"][0]["text"])["proposed_effect"]
+    [effect] = model.approvals
     assert effect["tool"] == "instagram_reply"
 
 
@@ -175,7 +171,7 @@ def test_public_browser_uses_a_guest_tab(app, monkeypatch):
     assert helper.state({})["agent"]["task"]["status"] == "done"
     result = model.requests[-1]["messages"][-1]["content"][0]
     assert not result.get("is_error")
-    assert model.authorization_requests == []
+    assert model.approvals == []
     assert not helper.shell_requests
 
 
@@ -215,9 +211,7 @@ def test_explicit_reply_enforces_recipient_and_verbatim_text_and_only_sends_once
     # The RPC handler resolves the Chromium method at the time of the call.
     monkeypatch.setattr(service.chromium, "agent_instagram_thread", thread)
     helper.ask({"text": f"Ответь @jay дословно: «{message}»"})
-    helper.thread.join(10)
-    assert not helper.running()
-    state = helper.state({})
+    state = join_approvals(helper)
     assert state["agent"]["task"]["status"] == "done"
     assert sent == [message]
     assert {"kind": "tool", "text": "Ответ отправлен @jay"} in state["items"]

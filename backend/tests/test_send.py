@@ -403,7 +403,7 @@ def test_suggestion_cannot_send_and_old_draft_tool_is_not_available(mac):
     names = {item["name"] for item in claude.requests[0]["tools"]}
     assert "send_imessage" in names and "draft_imessage" not in names
     send_result, draft_result = claude.requests[1]["messages"][-1]["content"]
-    assert send_result["is_error"] and "полномочий" in send_result["content"]
+    assert send_result["is_error"] and "отклонил действие" in send_result["content"]
     assert draft_result["is_error"] and "Такого инструмента" in draft_result["content"]
     assert transport.sent == [] and state["chat_sends"] == []
     assert state["items"][-1]["text"] == TEXT

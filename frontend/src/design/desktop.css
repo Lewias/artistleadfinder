@@ -49,14 +49,6 @@
   gap: var(--alf-space-2);
   padding: var(--alf-space-1) var(--alf-space-1) var(--alf-space-6);
 }
-.alf-ui .brand-logo {
-  width: var(--alf-control);
-  height: var(--alf-control);
-  border-radius: var(--alf-radius);
-  background: var(--alf-surface-control);
-  color: var(--alf-accent);
-  border: 1px solid var(--alf-border-strong);
-}
 .alf-ui .brand-name {
   min-width: 0;
   overflow: hidden;

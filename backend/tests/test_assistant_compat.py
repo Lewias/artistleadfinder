@@ -118,7 +118,7 @@ def test_haiku_runs_the_tool_loop_through_chat_completions(app):
     assert "Jay" in result["content"]
 
 
-def test_follow_up_can_approve_the_previous_proposal_through_an_isolated_call(app):
+def test_follow_up_uses_local_approval_and_never_opens_an_isolated_model_call(app):
     api = FakeApi(
         [
             answer("Добавить Джэю заметку «созвон завтра»?"),
@@ -139,7 +139,6 @@ def test_follow_up_can_approve_the_previous_proposal_through_an_isolated_call(ap
                 ],
                 finish="tool_calls",
             ),
-            answer("ALLOW"),
             answer("Добавил заметку."),
         ]
     )
@@ -147,18 +146,19 @@ def test_follow_up_can_approve_the_previous_proposal_through_an_isolated_call(ap
     helper.set_model({"provider": "compatible", "base_url": GO_URL, "key": "test-go"})
     run(helper, "Предложи заметку для Jay про завтрашний созвон.")
     state = run(helper, "Да, добавь её.")
-    assert state["agent"]["task"]["status"] == "done"
-    previous, request, check, result = api.requests
+    task = state["agent"]["task"]
+    assert task["status"] == "waiting" and len(api.requests) == 2
+    approval = task["approval"]
+    assert approval["params"]["note"] == "созвон завтра"
+    helper.task_approval({"id": task["id"], "approval_id": approval["id"], "approved": True})
+    helper.thread.join(10)
+    assert helper.state({})["agent"]["task"]["status"] == "done"
+    previous, request, result = api.requests
     conversation_id = previous["headers"]["x-opencode-session"]
     assert request["headers"]["x-opencode-session"] == conversation_id
-    assert check["headers"]["x-opencode-session"] != conversation_id
+
     assert result["headers"]["x-opencode-session"] == conversation_id
-    assert "tools" not in check["body"]
-    _, user = check["body"]["messages"]
-    context = json.loads(user["content"])
-    assert context["current_request"] == "Да, добавь её."
-    assert context["previous_exchange"]["assistant"] == "Добавить Джэю заметку «созвон завтра»?"
-    assert context["proposed_effect"]["input"]["note"] == "созвон завтра"
+
     receipt = json.loads(result["body"]["messages"][-1]["content"])
     assert "заметка" in receipt["changed"]
 

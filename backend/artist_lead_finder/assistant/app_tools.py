@@ -19,6 +19,9 @@ log = logging.getLogger(__name__)
 LEAD_STATUSES = ["", "new", "reviewed", "qualified", "rejected", "contacted"]
 
 
+IG_WARMUP_START = "instagram_warmup.start"
+
+
 class ToolError(Exception):
     """A tool could not do what was asked; the text goes back to the model."""
 
@@ -207,6 +210,10 @@ class AppTools:
             return True
         if kind == "app_call":
             method = str(params.get("method") or "")
+            if method == IG_WARMUP_START:
+                return True
+            if method.startswith("threads."):
+                return method != "threads.post_save" or "id" in params.get("params", {})
             return method.startswith("imessage.") or (
                 method == "crm.write" and params.get("params", {}).get("crm") == "imessage"
             )
@@ -230,9 +237,12 @@ class AppTools:
                 session.flush()
                 action_id = action.id
             if self._requires_confirmation(kind, params):
+                button = (
+                    "Запустить прогрев" if params.get("method") == IG_WARMUP_START else "Выполнить"
+                )
                 return {
                     "action_id": action_id,
-                    "status": "ждёт, пока пользователь нажмёт «Выполнить»",
+                    "status": f"ждёт, пока пользователь нажмёт «{button}»",
                     "summary": summary,
                 }
             return self._run_action(action_id)
@@ -358,6 +368,10 @@ class AppTools:
                 "id": row.id,
                 "kind": row.kind,
                 "summary": row.summary,
+                **({"threads_review": row.params["threads_review"]}
+                   if row.status == "pending" and "threads_review" in row.params else {}),
+                **({"warmup_review": row.params["warmup_review"]}
+                   if row.status == "pending" and "warmup_review" in row.params else {}),
                 "status": row.status,
                 "result": row.result,
                 "done_at": row.done_at.isoformat() if isinstance(row.done_at, datetime) else None,

@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 from test_assistant import app as assistant_app
-from test_assistant import assistant, reply, run, text, tool
+from test_assistant import assistant, join_approvals, reply, run, text, tool
 from test_outreach import Clock, add_lead, campaign, drive
 
 from artist_lead_finder.assistant import public_web
@@ -116,16 +116,12 @@ def test_one_chat_run_combines_web_beats_and_outreach_and_waits_for_the_worker(a
             reply(text("Отправлено четыре персональных сообщения."), stop="end_turn"),
         ],
         authorize=lambda effect: (
-            effect["current_request"] == COMMAND
-            and effect["proposed_effect"]["tool"] == "outreach_send_batch"
-            and effect["proposed_effect"]["input"]["count"] == 4
+            effect["tool"] == "outreach_send_batch" and effect["params"]["count"] == 4
         ),
     )
     helper.task_workspace({"path": str(folder)})
     helper.ask({"text": COMMAND})
-    helper.thread.join(10)
-    assert not helper.running()
-    state = helper.state({})
+    state = join_approvals(helper)
     assert state["agent"]["task"]["status"] == "waiting", state["agent"]
     assert state["agent"]["task"]["waiting_kind"] == "outreach"
     first = model.requests[0]
@@ -213,6 +209,6 @@ def test_drafts_and_other_sources_do_not_authorize_personalized_outreach(app, qu
     )
     state = run(helper, question)
     assert state["agent"]["task"]["status"] == "done"
-    assert "полномочий" in model.requests[-1]["messages"][-1]["content"][0]["content"]
+    assert "отклонил действие" in model.requests[-1]["messages"][-1]["content"][0]["content"]
     with sessions() as session:
         assert not list(session.scalars(select(OutreachCampaign)))

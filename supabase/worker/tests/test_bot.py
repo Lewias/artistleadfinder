@@ -204,6 +204,52 @@ def test_a_question_waits_while_the_app_is_closed(bot, tg, owner, db):
     assert owner.take() == [] and len(tg.sent) == before
 
 
+def test_review_buttons_deliver_one_decision_to_the_originating_app(bot, tg, owner, dsn, db):
+    import uuid
+
+    from psycopg.types.json import Jsonb
+
+    other = AsUser(dsn, add_user(db, "other-review@example.com"))
+    linked(bot, owner)
+    linked(bot, other, chat=OTHER_CHAT)
+    owner.take()
+    bot.handle(message("Создай контакт"))
+    [request] = owner.take()
+    client, review = str(uuid.uuid4()), str(uuid.uuid4())
+    publish = "select public.tg_review_publish(%s, %s, %s, %s, %s) as ok"
+    params = (request["request_id"], client, "Проверка", Jsonb([
+        {"id": review, "preview": "Создать контакт: Тест"},
+    ]), None)
+    assert not other.run(publish, params)[0]["ok"]
+    assert owner.run(publish, params)[0]["ok"]
+    bot.tick()
+    card = tg.sent[-1]
+    assert card["text"] == "Создать контакт: Тест"
+    [buttons] = card["reply_markup"]["inline_keyboard"]
+    assert [b["text"] for b in buttons] == ["Подтвердить", "Отклонить"]
+
+    def click(data, chat=CHAT, sender=CHAT):
+        bot.handle({"callback_query": {"id": str(next(_ids)), "data": data,
+                   "from": {"id": sender}, "message": {
+                       "message_id": 1, "chat": {"id": chat, "type": "private"},
+                   }}})
+
+    take = "select review_id::text, approved from public.tg_reviews_take(%s)"
+    click(buttons[0]["callback_data"], chat=OTHER_CHAT, sender=OTHER_CHAT)
+    click(buttons[0]["callback_data"], sender=OTHER_CHAT)
+    assert owner.run(take, (client,)) == []
+    click(buttons[1]["callback_data"])
+    click(buttons[0]["callback_data"])
+    assert other.run(take, (client,)) == []
+    assert owner.run(take, (str(uuid.uuid4()),)) == []
+    assert owner.run(take, (client,)) == [{"review_id": review, "approved": False}]
+    assert owner.run(take, (client,)) == []
+    result = (request["request_id"], client, "Отклонено. Ничего не сделано.", Jsonb([]), review)
+    assert owner.run(publish, result)[0]["ok"]
+    bot.tick()
+    assert tg.texts()[-1] == "Отклонено. Ничего не сделано."
+
+
 def test_a_question_the_app_dropped_is_reported(bot, tg, owner, db):
     linked(bot, owner)
     owner.take()

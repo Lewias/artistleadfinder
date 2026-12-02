@@ -8,8 +8,23 @@ import tempfile
 from pathlib import Path
 
 
+def assert_no_bundled_provider(executable: Path) -> None:
+    from PyInstaller.archive.readers import CArchiveReader
+
+    archive = CArchiveReader(str(executable))
+    tables = [archive.toc]
+    tables.extend(
+        archive.open_embedded_archive(key).toc for key in archive.toc if key.endswith(".pyz")
+    )
+    if any("alf_bundled_provider" in toc for toc in tables):
+        raise RuntimeError("The preview core contains a shared model credential module.")
+    print("Preview core contains no bundled provider key module.")
+
+
 def main() -> None:
     executable = Path(sys.argv[1]).resolve(strict=True)
+    if os.environ.get("ALF_PREVIEW_BUILD") == "1":
+        assert_no_bundled_provider(executable)
     requests = [
         {"id": index, "method": method, "params": {}}
         for index, method in enumerate(

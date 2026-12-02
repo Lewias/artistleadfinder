@@ -46,7 +46,7 @@ OPERATOR_TOOLS = [
     },
     {
         "name": "browser_account_proxy",
-        "description": "Сразу сменить прокси браузерного аккаунта. account — имя из accounts; "
+        "description": "Сменить прокси браузерного аккаунта. account — имя из accounts; "
         "proxy_json — JSON {scheme: http/socks5, host, port, username?, password?} или null "
         "для отключения. Неуказанный пароль сохраняется при том же username. Открытый "
         "браузер переоткроется; у занятого аккаунта сначала нужно завершить работу.",

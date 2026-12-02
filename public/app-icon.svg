@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34">
+  <rect width="34" height="34" rx="6" fill="#303030"/>
+  <!-- The sidebar's Lucide AudioLines, centered at its original 17px size. -->
+  <path d="M2 10v3 M6 6v11 M10 3v18 M14 8v7 M18 5v13 M22 10v3"
+        transform="translate(8.5 8.5) scale(.7083333333)" fill="none"
+        stroke="#ededed" stroke-width="2.4" stroke-linecap="round"/>
+</svg>
