@@ -254,6 +254,13 @@ def install_chromium() -> bool:
         return False
     if result.returncode:
         log.warning("chromium_install_failed", extra={"exit_code": result.returncode})
+        if (
+            os.environ.get("ALF_PREVIEW_BUILD") == "1"
+            and os.environ.get("GITHUB_ACTIONS") == "true"
+        ):
+            # The runner has no user credentials or custom download host. Show the real
+            # installer error instead of only the generic client-facing message.
+            sys.stderr.buffer.write((result.stdout + result.stderr)[-3000:] + b"\n")
         return False
     return True
 
