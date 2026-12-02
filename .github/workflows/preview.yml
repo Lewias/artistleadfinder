@@ -95,7 +95,7 @@ jobs:
           core="$app/Contents/Resources/core/artist-core"
           test -x "$core"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = com.artistleadfinder.desktop.preview
-          lipo -verify_arch "$EXPECTED_ARCH" "$core"
+          lipo "$core" -verify_arch "$EXPECTED_ARCH"
           codesign --verify --verbose "$core"
           "$PY" scripts/smoke-sidecar.py "$core"
           mkdir -p artifacts
