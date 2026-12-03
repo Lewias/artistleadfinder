@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { ScheduledTasks } from './pages/ScheduledTasks';
 import { getVersion } from '@tauri-apps/api/app';
 import {
   AtSign,
   BarChart3,
+  CalendarClock,
   BookUser,
   FolderOpen,
   Wrench,
@@ -85,6 +87,7 @@ const icons: Record<PageId, LucideIcon> = {
   'instagram-warmup': Flame,
   'email-crm': BookUser,
   assistant: Sparkles,
+  scheduled: CalendarClock,
   admin: UsersRound,
   settings: SettingsIcon,
 };
@@ -386,6 +389,8 @@ function Workspace({
                 <Spotify onWrite={writeTo} />
               ) : active === 'imessage-dialogs' ? (
                 <Dialogs />
+              ) : active === 'scheduled' ? (
+                <ScheduledTasks />
               ) : active === 'leads' ? (
                 <ArtistDatabase
                   onCampaign={async ids => {

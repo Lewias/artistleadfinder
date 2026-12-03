@@ -48,6 +48,10 @@ class Review:
 def review_preview(approval):
     """Only complete, explicitly shareable effects; no local commands, files or settings."""
     name, params = approval["tool"], approval["params"]
+    if name == "schedule_task" and params.keys() == {"when", "instruction"}:
+        return f"Запланировать поручение: {params['when']}\n\n{params['instruction']}"
+    if name == "cancel_scheduled_task" and params.keys() == {"id"}:
+        return f"Отменить запланированное поручение {params['id']}"
     if name == "propose_parser_schedule" and params.keys() == {"account", "target", "when"}:
         return (f"Отложенный запуск парсера Instagram\nАккаунт: {params['account']}"
                 f"\nЦель: {params['target']} лидов\nВремя: {params['when']}"

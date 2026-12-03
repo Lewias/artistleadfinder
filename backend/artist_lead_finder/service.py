@@ -176,7 +176,7 @@ DEFAULTS = {
 
 def system_info(data_dir: Path, log_dir: Path) -> dict:
     return {
-        "version": "0.13.7",
+        "version": "0.13.8",
         "data_dir": str(data_dir),
         "log_dir": str(log_dir),
         "transport": "stdio",

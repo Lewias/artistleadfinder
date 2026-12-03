@@ -7,6 +7,7 @@ describe('desktop navigation contract', () => {
       'spotify',
       'profiles',
       'instagram-warmup',
+      'scheduled',
       'leads',
       'history',
       'dashboard',
@@ -32,11 +33,11 @@ describe('desktop navigation contract', () => {
       'admin',
       'settings',
     ]);
-    expect(new Set(pages.map(page => page.id)).size).toBe(24);
+    expect(new Set(pages.map(page => page.id)).size).toBe(25);
   });
   it('puts chat first and makes the artist database independent of the selected channel', () => {
     expect(homePage).toBe('assistant');
-    expect(workspacePages.map(page => page.id)).toEqual(['assistant', 'leads']);
+    expect(workspacePages.map(page => page.id)).toEqual(['assistant', 'scheduled', 'leads']);
     expect(workspacePages.every(page => page.placement === 'workspace')).toBe(true);
   });
   it('splits the remaining sections between the four channels', () => {

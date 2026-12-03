@@ -25,6 +25,26 @@ from .app_tools import ToolError, _schema, compact
 
 log = logging.getLogger(__name__)
 
+TASK_PREFIX = "assistant.schedule."
+
+
+def scheduled_time(when):
+    when = str(when or "").strip()
+    now = datetime.now().astimezone()
+    try:
+        if match := re.fullmatch(r"([1-9][0-9]{0,6})m", when):
+            due = datetime.fromtimestamp(now.timestamp() + int(match[1]) * 60).astimezone()
+        else:
+            if not re.search(r"[T ]\d\d:\d\d", when):
+                raise ValueError
+            due = datetime.fromisoformat(when).astimezone()
+    except (ValueError, OverflowError, OSError):
+        raise ToolError("Укажи дату и время или задержку в минутах (30m).") from None
+    if due <= now:
+        raise ToolError("Время запуска уже прошло.")
+    return due
+
+
 RUN_OPEN = ("running", "paused")
 SCHEDULE_PREFIX = "assistant.parser.schedule."
 STRINGS = {"type": "array", "items": {"type": "string"}}
@@ -166,6 +186,24 @@ OPERATOR_TOOLS = [
         ),
     },
     {
+        "name": "schedule_task",
+        "description": "Запланировать любое разовое поручение Jarvis. instruction — полное "
+        "самостоятельное поручение с целью и параметрами без указания задержки. "
+        "when — ISO дата и время либо Nm (минуты после подтверждения).",
+        "strict": True,
+        "input_schema": _schema({"instruction": {"type": "string"}, "when": {"type": "string"}}),
+    },
+    {
+        "name": "scheduled_tasks",
+        "description": "Посмотреть местное время и запланированные поручения Jarvis.",
+        "strict": True, "input_schema": _schema({}),
+    },
+    {
+        "name": "cancel_scheduled_task",
+        "description": "Отменить ожидающее поручение по id из scheduled_tasks.",
+        "strict": True, "input_schema": _schema({"id": {"type": "string"}}),
+    },
+    {
         "name": "propose_parser_schedule",
         "description": "Отложить один запуск парсера. when: через N минут — строка 'Nm', "
         "или дата и время ISO 8601 (без смещения — местное время ПК из parser_status). "
@@ -223,6 +261,9 @@ OPERATOR_TOOLS = [
     },
 ]
 OPERATOR_LABELS = {
+    "schedule_task": "Планирую поручение",
+    "scheduled_tasks": "Проверяю расписание",
+    "cancel_scheduled_task": "Отменяю поручение",
     "browser_account_create": "Создаю браузерный аккаунт",
     "browser_account_proxy": "Меняю прокси аккаунта",
     "direct_findings": "Смотрю находки из Direct",
@@ -632,24 +673,54 @@ class OperatorTools:
             + (" …" if len(urls) > 5 else ""),
         )
 
+    def tool_schedule_task(self, params):
+        instruction = str(params.get("instruction") or "").strip()
+        if not 1 <= len(instruction) <= 4000:
+            raise ToolError("Поручение должно содержать от 1 до 4000 символов.")
+        due = scheduled_time(params.get("when"))
+        item = {"id": uuid.uuid4().hex, "instruction": instruction, "due": due.timestamp(),
+                "starts_at": due.isoformat(timespec="seconds")}
+        with self.sessions.begin() as session:
+            workspace = self._setting(session, "assistant_task_workspace", None)
+            session.add(Setting(key=TASK_PREFIX + item["id"],
+                                value={**item, "workspace": workspace}))
+        return item
+
+    def tool_scheduled_tasks(self, params):
+        with self.sessions() as session:
+            rows = session.scalars(select(Setting.value).where(Setting.key.startswith(TASK_PREFIX)))
+            items = list(rows)
+        for plan in self._parser_schedules():
+            items.append({
+                **plan,
+                "id": f"parser:{plan['profile_id']}:{plan['due']}",
+                "instruction": f"Парсинг на {plan['target']} лидов · {plan['account']}",
+            })
+        return {"local_time": datetime.now().astimezone().isoformat(),
+                "tasks": [{k: row[k] for k in ("id", "instruction", "starts_at")}
+                          for row in sorted(items, key=lambda r: r["due"])]}
+
+    def tool_cancel_scheduled_task(self, params):
+        identifier = str(params.get("id"))
+        with self.action_lock, self.sessions.begin() as session:
+            if identifier.startswith("parser:"):
+                profile, _, due = identifier[7:].rpartition(":")
+                row = session.get(Setting, SCHEDULE_PREFIX + profile)
+                if row and str(row.value["due"]) != due:
+                    row = None
+            else:
+                row = session.get(Setting, TASK_PREFIX + identifier)
+            if row is None:
+                raise ToolError("Ожидающее поручение не найдено.")
+            session.delete(row)
+        return {"cancelled": True}
+
     def tool_propose_parser_schedule(self, params: dict) -> dict:
         profile = self._account(params.get("account"))
         target = params.get("target")
         if type(target) is not int or not 1 <= target <= 10000:
             raise ToolError("Цель: от 1 до 10000 лидов.")
-        when = str(params.get("when") or "").strip()
-        now = datetime.now().astimezone()
-        try:
-            if match := re.fullmatch(r"([1-9][0-9]{0,6})m", when):
-                due = datetime.fromtimestamp(now.timestamp() + int(match[1]) * 60).astimezone()
-            else:
-                if not re.search(r"[T ]\d\d:\d\d", when):
-                    raise ValueError
-                due = datetime.fromisoformat(when).astimezone()
-        except (ValueError, OverflowError, OSError):
-            raise ToolError("Укажи дату и время или задержку в минутах (30m).") from None
-        if due <= now:
-            raise ToolError("Время запуска уже прошло.")
+        due = scheduled_time(params.get("when"))
         starts_at = due.isoformat(timespec="seconds")
         return self._propose("parser_schedule", {
             "profile_id": profile["id"], "account": profile["name"], "target": target,

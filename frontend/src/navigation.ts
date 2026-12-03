@@ -38,6 +38,15 @@ export const pages = [
     channel: 'instagram',
   },
   {
+    id: 'scheduled',
+    label: 'Запланированные задачи',
+    eyebrow: 'JARVIS',
+    title: 'Запланированные задачи',
+    description: '',
+    placement: 'workspace',
+    channel: 'instagram',
+  },
+  {
     id: 'leads',
     label: 'База артистов',
     eyebrow: 'КОНТАКТЫ',
@@ -228,7 +237,7 @@ export const pages = [
 export type PageId = (typeof pages)[number]['id'];
 export type Channel = (typeof pages)[number]['channel'];
 export const homePage = 'assistant' satisfies PageId;
-export const workspacePages = [homePage, 'leads'].map(id => pages.find(page => page.id === id)!);
+export const workspacePages = [homePage, 'scheduled', 'leads'].map(id => pages.find(page => page.id === id)!);
 export const channels: { id: Channel; label: string; section: string }[] = [
   { id: 'instagram', label: 'Instagram', section: 'INSTAGRAM' },
   { id: 'imessage', label: 'iMessage', section: 'IMESSAGE' },

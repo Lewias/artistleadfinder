@@ -281,3 +281,15 @@ def test_duty_keeps_the_limits_starts_the_outreach_and_asks_for_the_parser(app):
     assert helper.call("assistant.shell_next_internal", {}) is None
     with pytest.raises(UserError):
         helper.duty.config({"parser_id": main, "sender_ids": []})
+
+def test_schedule_page_lists_and_cancels_both_kinds(app):
+    service, _, _ = app
+    accounts(service)
+    helper, _ = assistant(app, [])
+    helper.tool_schedule_task({"instruction": "Проверь CRM", "when": "5m"})
+    helper.tool_propose_parser_schedule({"account": "Main", "target": 50, "when": "10m"})
+    tasks = service.call("assistant.scheduled_tasks", {})["tasks"]
+    assert [row["instruction"] for row in tasks] == ["Проверь CRM", "Парсинг на 50 лидов · Main"]
+    for row in tasks:
+        assert service.call("assistant.cancel_scheduled_task", {"id": row["id"]})["cancelled"]
+    assert not service.call("assistant.scheduled_tasks", {})["tasks"]

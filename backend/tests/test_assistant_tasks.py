@@ -498,3 +498,26 @@ def test_public_web_rejects_private_targets_and_reads_only_public_text(monkeypat
     page = public_web.read_page("https://example.com/page")
     assert page["title"] == "Test" and "Public text" in page["text"]
     assert "secret" not in page["text"] and page["links"] == ["https://example.com/next"]
+
+def test_scheduled_agent_runs_non_parser_tool_once(app, monkeypatch):
+    helper, model = assistant(app, [
+        reply(tool("schedule_task", instruction="Покажи кампании", when="5m")),
+        reply(text("Запланировано."), stop="end_turn"),
+        reply(tool("outreach_status")),
+        reply(text("Проверил кампании."), stop="end_turn"),
+    ])
+    run(helper, "Через пять минут покажи кампании")
+    [item] = helper.tool_scheduled_tasks({})["tasks"]
+    assert item["instruction"] == "Покажи кампании"
+    assert not helper.task_tick({})["resumed"]
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from artist_lead_finder.assistant import tasks
+
+    due = datetime.fromisoformat(item["starts_at"]).timestamp() + 1
+    monkeypatch.setattr(tasks, "time", SimpleNamespace(time=lambda: due))
+    assert helper.task_tick({})["resumed"]
+    assert joined(helper)["status"] == "done"
+    assert helper.state({})["items"][-1]["text"] == "Проверил кампании."
+    assert not helper.task_tick({})["resumed"]

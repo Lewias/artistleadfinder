@@ -578,6 +578,8 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
     def call(self, method: str, params: dict):
         actions = {
             "assistant.state": self.state,
+            "assistant.scheduled_tasks": self.tool_scheduled_tasks,
+            "assistant.cancel_scheduled_task": self.tool_cancel_scheduled_task,
             "assistant.set_key": self.set_key,
             "assistant.model": self.set_model,
             "assistant.ask": self.ask,
