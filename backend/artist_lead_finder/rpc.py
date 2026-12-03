@@ -167,6 +167,7 @@ def build_runtime(data_dir: Path, log_dir: Path) -> Runtime:
         lambda folder: open_service(folder, log_dir),
         lambda: system_info(data_dir, log_dir),
         lambda: ChromiumRuntime(BrowserSessions(data_dir / "probe")),
+        use_model_proxy=True,
     )
 
 

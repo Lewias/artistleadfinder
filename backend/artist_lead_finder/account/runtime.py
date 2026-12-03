@@ -57,9 +57,11 @@ class Runtime:
         info: Callable[[], dict],
         probe: Callable[[], object] | None = None,
         background: bool = True,
+        use_model_proxy: bool = False,
     ):
         self.data_dir = data_dir
         # Tests drive the ticks themselves (`tick`); the app runs them on a thread.
+        self.use_model_proxy = use_model_proxy
         self.background = background
         self.account = account
         self.open_service = open_service
@@ -139,7 +141,7 @@ class Runtime:
         crm = getattr(self.service, "crm", None)
         assistant = getattr(self.service, "assistant", None)
         if user_id and assistant is not None:
-            if getattr(self.account.client, "url", None):
+            if self.use_model_proxy:
                 assistant.proxy_account = self.account
             # Questions from the linked Telegram chat reach the assistant while the app runs.
             self.bridge = TelegramBridge(self.account, assistant, self.telegram)
