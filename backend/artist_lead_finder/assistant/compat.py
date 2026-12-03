@@ -235,7 +235,9 @@ class CompatClient:
         transport: Transport | None = None,
         *,
         session_id: str | None = None,
+        anon_key: str = "",
     ):
+        self.anon_key = anon_key
         self.url = endpoint(base_url)
         self.key = key
         self.transport = transport or http_post
@@ -266,7 +268,9 @@ class CompatClient:
         }
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
-        if host_name(self.url).lower() == "opencode.ai":
+        if self.anon_key:
+            headers["apikey"] = self.anon_key
+        if self.anon_key or host_name(self.url).lower() == "opencode.ai":
             headers["x-opencode-session"] = self.session_id
         if "openrouter.ai" in self.url:
             headers["X-Title"] = "Artist Lead Finder"

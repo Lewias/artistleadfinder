@@ -525,10 +525,12 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         with self.sessions() as session:
             return int(self._setting(session, CONVERSATION_KEY, 1))
 
+    proxy_account = None
+
     def config(self) -> dict:
         # Distributed builds always use the bundled connection, including users with
         # provider settings saved by older versions. No user setup or selection remains.
-        if shared_key():
+        if self.proxy_account or shared_key():
             return dict(DEFAULT_CONFIG)
         with self.sessions() as session:
             saved = self._setting(session, MODEL_KEY, None)
@@ -546,7 +548,8 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         if config["provider"] == "anthropic":
             return self.keys.configured()
         return bool(config["base_url"]) and (
-            self.compat_keys.configured() or bool(key_for(config)) or is_local(config["base_url"])
+            self.proxy_account is not None or self.compat_keys.configured()
+            or bool(key_for(config)) or is_local(config["base_url"])
         )
 
     def _client(self, config: dict):
@@ -563,7 +566,11 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 conversation = int(self._setting(session, CONVERSATION_KEY, 1))
             session_id = f"ses_alf_{namespace}_{conversation}"
         return CompatClient(
-            config["base_url"], key or "", self.compat_transport, session_id=session_id
+            self.proxy_account.client.url + "/functions/v1/jarvis"
+            if self.proxy_account else config["base_url"],
+            self.proxy_account.token() if self.proxy_account else key or "", self.compat_transport,
+            session_id=session_id,
+            anon_key=self.proxy_account.client.anon_key if self.proxy_account else "",
         )
 
     # ---------- RPC ----------
@@ -598,7 +605,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
         return self.thread is not None and self.thread.is_alive()
 
     def set_key(self, params: dict) -> dict:
-        if shared_key():
+        if self.proxy_account or shared_key():
             raise UserError("Ассистент подключён автоматически; изменение подключения недоступно.")
         self.keys.save(str(params.get("key") or ""))
         self.error = ""
@@ -606,7 +613,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
 
     def set_model(self, params: dict) -> dict:
         """Choose how to connect to Haiku; an optional key goes to the provider's store."""
-        if shared_key():
+        if self.proxy_account or shared_key():
             raise UserError("Ассистент подключён автоматически; изменение подключения недоступно.")
         if self.running():
             raise UserError("Дождитесь, пока ассистент закончит, или остановите его.")
@@ -1301,7 +1308,7 @@ class AssistantService(AppTools, OperatorTools, CatalogTools, AgentTasks):
                 **config,
                 "anthropic_key": self.keys.configured(),
                 "compatible_key": self.compat_keys.configured(),
-                "shared_key_available": bool(shared_key()),
+                "shared_key_available": bool(self.proxy_account or shared_key()),
             },
             "messages": self.messages_db.available(),
             "items": items,

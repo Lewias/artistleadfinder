@@ -48,6 +48,13 @@ class Review:
 def review_preview(approval):
     """Only complete, explicitly shareable effects; no local commands, files or settings."""
     name, params = approval["tool"], approval["params"]
+    if name == "propose_parser_schedule" and params.keys() == {"account", "target", "when"}:
+        return (f"Отложенный запуск парсера Instagram\nАккаунт: {params['account']}"
+                f"\nЦель: {params['target']} лидов\nВремя: {params['when']}"
+                " (Nm — минуты после подтверждения)")
+    if name == "propose_parser_start" and params.keys() == {"account", "target"}:
+        return (f"Запустить парсер Instagram\nАккаунт: {params['account']}"
+                f"\nЦель: {params['target']} лидов")
     if name == "send_imessage" and not params.get("attachments"):
         route = "через Mac" if params["route"] == "mac" else "в очередь iPhone"
         return (f"iMessage · {route}\nКому: {params['recipient']} ({params['handle']})"

@@ -11,16 +11,22 @@ shell takes (`assistant.shell_next_internal`), opens the window and starts the u
 
 import json
 import logging
+import re
 import uuid
 from collections import deque
+from datetime import datetime
 from typing import Any
 
+from sqlalchemy import select
+
 from ..errors import UserError
+from ..models import Setting
 from .app_tools import ToolError, _schema, compact
 
 log = logging.getLogger(__name__)
 
 RUN_OPEN = ("running", "paused")
+SCHEDULE_PREFIX = "assistant.parser.schedule."
 STRINGS = {"type": "array", "items": {"type": "string"}}
 
 # The page as a person would describe it: where it is, what can be pressed, is it a login.
@@ -160,6 +166,18 @@ OPERATOR_TOOLS = [
         ),
     },
     {
+        "name": "propose_parser_schedule",
+        "description": "Отложить один запуск парсера. when: через N минут — строка 'Nm', "
+        "или дата и время ISO 8601 (без смещения — местное время ПК из parser_status). "
+        "При закрытом приложении запуск обработается после открытия. "
+        "Если время не указано для отложенного запуска, уточни его.",
+        "strict": True,
+        "input_schema": _schema({
+            "account": {"type": "string"}, "target": {"type": "integer"},
+            "when": {"type": "string"},
+        }),
+    },
+    {
         "name": "propose_parser_start",
         "description": "Без подтверждения запустить парсер на аккаунте: найти target новых лидов. "
         "Окно аккаунта откроется само.",
@@ -221,6 +239,7 @@ OPERATOR_LABELS = {
     "propose_settings": "Меняю настройки",
     "propose_parser_sources": "Меняю источники",
     "propose_parser_start": "Запускаю парсер",
+    "propose_parser_schedule": "Планирую запуск парсера",
     "propose_parser_control": "Управляю парсером",
     "propose_account_delete": "Удаляю аккаунт",
     "propose_duty": "Управляю «Автоведением»",
@@ -299,7 +318,36 @@ class OperatorTools:
         except Exception as error:  # noqa: BLE001 - the queue is served anyway
             log.warning("duty_failed", extra={"error_type": type(error).__name__})
         with self.action_lock:
+            if not self.shell_requests:
+                self._dispatch_scheduled_parser()
             return self.shell_requests.popleft() if self.shell_requests else None
+
+    def _parser_schedules(self):
+        with self.sessions() as session:
+            return list(session.scalars(select(Setting.value).where(
+                Setting.key.startswith(SCHEDULE_PREFIX)
+            )))
+
+    def _dispatch_scheduled_parser(self):
+        now = datetime.now().timestamp()
+        for item in sorted(self._parser_schedules(), key=lambda row: row["due"]):
+            if item["due"] > now:
+                break
+            if not self._remove_parser_schedule(item["profile_id"]):
+                continue
+            try:
+                self._request_scout(item["profile_id"], item["target"])
+            except UserError as error:
+                self.shell_notes.append({"account": item["account"], "result": str(error)})
+            break
+
+    def _remove_parser_schedule(self, profile_id):
+        with self.sessions.begin() as session:
+            row = session.get(Setting, SCHEDULE_PREFIX + profile_id)
+            if row is None:
+                return False
+            session.delete(row)
+            return True
 
     def shell_result(self, params: dict) -> dict:
         if request_id := params.get("request_id"):
@@ -379,6 +427,11 @@ class OperatorTools:
                 "find_and_write": self.core("autopilot.state", {}),
                 "duty": self.duty.view(self._names()),
                 "waiting_for_shell": len(self.shell_requests),
+                "local_time": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "scheduled": [
+                    {key: item[key] for key in ("account", "target", "starts_at")}
+                    for item in self._parser_schedules()
+                ],
                 "shell_answers": list(self.shell_notes),
             }
         )
@@ -579,6 +632,30 @@ class OperatorTools:
             + (" …" if len(urls) > 5 else ""),
         )
 
+    def tool_propose_parser_schedule(self, params: dict) -> dict:
+        profile = self._account(params.get("account"))
+        target = params.get("target")
+        if type(target) is not int or not 1 <= target <= 10000:
+            raise ToolError("Цель: от 1 до 10000 лидов.")
+        when = str(params.get("when") or "").strip()
+        now = datetime.now().astimezone()
+        try:
+            if match := re.fullmatch(r"([1-9][0-9]{0,6})m", when):
+                due = datetime.fromtimestamp(now.timestamp() + int(match[1]) * 60).astimezone()
+            else:
+                if not re.search(r"[T ]\d\d:\d\d", when):
+                    raise ValueError
+                due = datetime.fromisoformat(when).astimezone()
+        except (ValueError, OverflowError, OSError):
+            raise ToolError("Укажи дату и время или задержку в минутах (30m).") from None
+        if due <= now:
+            raise ToolError("Время запуска уже прошло.")
+        starts_at = due.isoformat(timespec="seconds")
+        return self._propose("parser_schedule", {
+            "profile_id": profile["id"], "account": profile["name"], "target": target,
+            "due": due.timestamp(), "starts_at": starts_at,
+        }, f"Запуск парсера на {profile['name']}: {target} лидов, {starts_at}")
+
     def tool_propose_parser_start(self, params: dict) -> dict:
         profile = self._account(params.get("account"))
         target = int(params.get("target") or 0)
@@ -669,12 +746,21 @@ class OperatorTools:
             for url in params["urls"]:
                 self.core("scout.source_update", {"url": url, "enabled": enabled})
             return f"Источники {'включены' if enabled else 'выключены'}: {len(params['urls'])}."
+        if kind == "parser_schedule":
+            with self.sessions.begin() as session:
+                key = SCHEDULE_PREFIX + params["profile_id"]
+                if session.get(Setting, key):
+                    raise ToolError("Запуск на аккаунте уже запланирован. Сначала отмени его.")
+                session.add(Setting(key=key, value=params))
+            return f"Запуск запланирован на {params['starts_at']}. Приложение должно работать."
         if kind == "parser_start":
             self.request_scout(params["profile_id"], params["target"])
             return "Запуск парсера передан приложению: окно откроется, парсер начнёт за минуту."
         if kind == "parser_control":
             cancelled = False
             if params["action"] == "cancel":
+                if self._remove_parser_schedule(params["profile_id"]):
+                    return "Отложенный запуск парсера отменён."
                 kept = [r for r in self.shell_requests if r["profile_id"] != params["profile_id"]]
                 cancelled = len(kept) != len(self.shell_requests)
                 self.shell_requests.clear()

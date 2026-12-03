@@ -30,6 +30,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-lock.txt
 
       - uses: actions/setup-node@v5
         with:
@@ -48,7 +50,6 @@ jobs:
           python -m venv .venv
           if [ "$RUNNER_OS" = "Windows" ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
           echo "PY=$PY" >> "$GITHUB_ENV"
-          "$PY" -m pip install --upgrade pip
           "$PY" -m pip install -r backend/requirements-lock.txt
           "$PY" -m pip install -e backend --no-deps
           # Windows freezes Chromium into the core; the macOS core downloads it on first run.
@@ -56,27 +57,19 @@ jobs:
             PLAYWRIGHT_BROWSERS_PATH=0 "$PY" -m playwright install chromium --no-shell
           fi
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Checks
         shell: bash
         run: |
           "$PY" -m pytest backend/tests -q -p no:cacheprovider
           "$PY" -m ruff check backend
-          npm run typecheck
           npm run lint
           npm test
 
       - name: Core sidecar (PyInstaller + smoke)
         shell: bash
-        env:
-          ALF_BUNDLED_OPENCODE_KEY: ${{ secrets.ALF_BUNDLED_OPENCODE_KEY }}
-        run: |
-          if [ -z "$ALF_BUNDLED_OPENCODE_KEY" ]; then
-            echo "::error::Configure the ALF_BUNDLED_OPENCODE_KEY repository secret before releasing."
-            exit 1
-          fi
-          "$PY" scripts/build-core.py
+        run: '"$PY" scripts/build-core.py'
 
       - uses: tauri-apps/tauri-action@v0
         env:

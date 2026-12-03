@@ -1,5 +1,6 @@
 """Install the pinned Vercel Labs Agent Desktop binary for the current build host."""
 
+import filecmp
 import hashlib
 import platform
 import shutil
@@ -93,7 +94,12 @@ def install_desktop() -> Path | None:
             with stream, temporary.open("wb") as out:
                 shutil.copyfileobj(stream, out)
             temporary.chmod(0o755)
-            temporary.replace(native / name)
+            destination = native / name
+            if destination.is_file() and filecmp.cmp(temporary, destination, shallow=False):
+                temporary.unlink()
+                destination.chmod(0o755)
+            else:
+                temporary.replace(destination)
     return native / names[0]
 
 

@@ -3755,10 +3755,9 @@ button.crm-chip.off {
 .crm-swatch.slate {
   --chip: #a9b4c6;
 }
-img.emoji {
+.emoji-image {
   flex: none;
   display: inline-block;
-  object-fit: contain;
   user-select: none;
 }
 .emoji-button {

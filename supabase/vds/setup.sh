@@ -93,6 +93,7 @@ services:
   functions:
     environment:
       OFFLINE_SIGNING_KEY: ${OFFLINE_SIGNING_KEY}
+      JARVIS_PROVIDER_KEY: ${JARVIS_PROVIDER_KEY:-}
       OFFLINE_TOKEN_DAYS: ${OFFLINE_TOKEN_DAYS}
 YAML
 set_env COMPOSE_FILE "docker-compose.yml:docker-compose.caddy.yml:docker-compose.alf.yml"
@@ -111,7 +112,7 @@ set_env OPENAI_API_KEY ""
 set_env FUNCTIONS_VERIFY_JWT false
 
 step "Функции admin-users и offline-token"
-for name in admin-users offline-token; do
+for name in admin-users offline-token jarvis; do
   mkdir -p "volumes/functions/$name"
   cp "$SRC/functions/$name/index.ts" "volumes/functions/$name/index.ts"
 done

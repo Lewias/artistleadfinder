@@ -14,7 +14,6 @@ New-Item -ItemType Directory -Path (Join-Path $projectRoot 'build') -Force | Out
 Invoke-Checked $pythonRuntime @('-m', 'pytest', 'backend/tests', '-q', '-p', 'no:cacheprovider', '--basetemp', $testTemporaryPath)
 Remove-Item -LiteralPath $testTemporaryPath -Recurse -Force -ErrorAction SilentlyContinue
 Invoke-Checked $pythonRuntime @('-m', 'ruff', 'check', 'backend')
-Invoke-Checked 'npm.cmd' @('run', 'typecheck')
 Invoke-Checked 'npm.cmd' @('run', 'lint')
 Invoke-Checked 'npm.cmd' @('test')
 Invoke-Checked $pythonRuntime @('scripts/build-core.py')

@@ -1,7 +1,7 @@
 {
   "name": "artist-lead-finder",
   "private": true,
-  "version": "0.13.6",
+  "version": "0.13.7",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -10,7 +10,7 @@
     "lint": "eslint .",
     "format": "prettier --write frontend/src",
     "format:check": "prettier --check frontend/src",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"build/**\"",
     "tauri": "tauri",
     "desktop:dev": "tauri dev",
     "desktop:build": "tauri build --config src-tauri/tauri.production.conf.json --features custom-protocol",

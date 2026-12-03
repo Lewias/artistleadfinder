@@ -9,6 +9,7 @@
         "type": "embedBootstrapper"
       },
       "nsis": {
+        "compression": "zlib",
         "installerIcon": "icons/icon.ico",
         "languages": [
           "Russian",

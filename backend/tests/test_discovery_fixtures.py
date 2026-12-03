@@ -3,10 +3,7 @@
 No request leaves the machine: every instagram.com URL is answered from a local file.
 """
 
-import os
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).parent / "fixtures" / "instagram"
@@ -14,23 +11,6 @@ SCRIPTS = {
     name: (ROOT / "src-tauri" / "src" / f"{name}.js").read_text(encoding="utf-8")
     for name in ("scout", "grid")
 }
-
-
-@pytest.fixture(scope="module")
-def browser():
-    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "0")
-    sync_api = pytest.importorskip("playwright.sync_api")
-    manager = None
-    try:
-        manager = sync_api.sync_playwright().start()
-        instance = manager.chromium.launch(headless=True, channel="chromium")
-    except Exception as error:  # pragma: no cover - depends on the local Chromium install
-        if manager is not None:
-            manager.stop()
-        pytest.skip(f"Bundled Chromium unavailable: {error}")
-    yield instance
-    instance.close()
-    manager.stop()
 
 
 def run(browser, url: str, fixture: str, script: str, args: dict):

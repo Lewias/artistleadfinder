@@ -1,6 +1,9 @@
 """Discovery helpers and providers without a browser."""
 
+import asyncio
+
 import pytest
+from conftest import browser as browser_fixture
 
 from artist_lead_finder.database import open_database
 from artist_lead_finder.lead_scout.candidates import (
@@ -251,3 +254,19 @@ def test_transient_errors_retry_then_skip_and_login_pauses(service):
     assert state["status"] == "paused" and "checkpoint" in state["error"]
     error = [e for e in app.call("scout.events", {"job_id": job}) if e["type"] == "scout:error"][-1]
     assert error["payload"]["error"] == "InstagramCheckpointError"
+
+
+def test_missing_chromium_closes_the_driver_loop(monkeypatch):
+    from playwright.sync_api import BrowserType, Error, sync_playwright
+
+    def missing(*args, **kwargs):
+        raise Error("Executable doesn't exist at fixture-missing")
+
+    monkeypatch.setattr(BrowserType, "launch", missing)
+    with pytest.raises(pytest.skip.Exception):
+        next(browser_fixture.__wrapped__())
+    with pytest.raises(RuntimeError, match="no running event loop"):
+        asyncio.get_running_loop()
+    # Starting a different fixture must work after the skipped one.
+    with sync_playwright() as playwright:
+        assert playwright.chromium.name == "chromium"

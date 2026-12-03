@@ -30,16 +30,13 @@ def main() -> None:
     assert (sidecar / "artist-core.exe").is_file() and (sidecar / "_internal").is_dir()
     with tempfile.TemporaryDirectory(prefix="alf-preview-") as temporary:
         scratch = Path(temporary)
-        folder = scratch / name
-        folder.mkdir()
-        shutil.copyfile(ROOT / "src-tauri/target/release" / EXE, folder / EXE)
-        shutil.copytree(sidecar, folder / "core")
-        (folder / "Start-Portable.cmd").write_bytes(START.encode("ascii"))
         archive = scratch / f"{name}.zip"
         with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=5) as zip_file:
-            for path in sorted(folder.rglob("*")):
+            zip_file.write(ROOT / "src-tauri/target/release" / EXE, f"{name}/{EXE}")
+            zip_file.writestr(f"{name}/Start-Portable.cmd", START.encode("ascii"))
+            for path in sorted(sidecar.rglob("*")):
                 if path.is_file():
-                    zip_file.write(path, path.relative_to(scratch).as_posix())
+                    zip_file.write(path, f"{name}/core/{path.relative_to(sidecar).as_posix()}")
         with ZipFile(archive) as zip_file:
             zip_file.extractall(scratch / "verified")
         unpacked = scratch / "verified" / name

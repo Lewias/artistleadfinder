@@ -139,6 +139,8 @@ class Runtime:
         crm = getattr(self.service, "crm", None)
         assistant = getattr(self.service, "assistant", None)
         if user_id and assistant is not None:
+            if getattr(self.account.client, "url", None):
+                assistant.proxy_account = self.account
             # Questions from the linked Telegram chat reach the assistant while the app runs.
             self.bridge = TelegramBridge(self.account, assistant, self.telegram)
             if self.background:

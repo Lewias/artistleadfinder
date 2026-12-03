@@ -171,6 +171,24 @@ def test_telegram_decides_its_own_imessage_without_using_the_desktop_button(serv
     assert len(service.imessage.state()["jobs"]) == int(approved)
 
 
+def test_telegram_parser_start_has_the_same_pending_approval_as_desktop(server, make):
+    app = make(script=[
+        reply(tool("propose_parser_start", account="lewias", target=50)),
+        reply(text("Отменено."), stop="end_turn"),
+    ])
+    app.link()
+    request = server.tg_ask(app.user, "Запусти парсинг на 50 человек")
+    app.bridge.run_once()
+    [review] = request["reviews"]
+    assert "lewias" in review["preview"] and "50 лидов" in review["preview"]
+    task = app.runtime.call("assistant.state", {})["agent"]["task"]
+    assert task["approval"]["tool"] == "propose_parser_start"
+    server.tg_decide(request, review["id"], False)
+    app.bridge.run_once()
+    assert "отклонено" in review["result"]
+    assert not app.runtime.call("assistant.state", {})["agent"]["task"].get("approval")
+
+
 def test_telegram_button_cannot_repeat_an_action_already_rejected_on_desktop(server, make):
     app = make(script=[
         reply(tool("send_imessage", handle=JAY, text="Точный текст", reason="ответ")),

@@ -108,6 +108,35 @@ def test_queued_parser_start_can_be_cancelled_without_confirmation(app):
         helper.action_run({"id": started["action_id"]})
 
 
+def test_scheduled_parser_waits_until_due_and_dispatches_once(app, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from artist_lead_finder.assistant import operator_tools
+
+    service, _, _ = app
+    main, _ = accounts(service)
+    helper, _ = assistant(app, [])
+    plan = {"account": "Main", "target": 50, "when": "30m"}
+    assert helper.tool_propose_parser_schedule(plan)["status"] == "done"
+    assert helper.tool_propose_parser_schedule(plan)["status"] == "failed"
+    assert helper.tool_parser_status({})["scheduled"][0]["target"] == 50
+    assert helper.shell_next({}) is None
+    result = helper.tool_propose_parser_control({"account": "Main", "action": "cancel"})
+    assert result["status"] == "done"
+    assert not helper.tool_parser_status({}).get("scheduled")
+    assert helper.tool_propose_parser_schedule(plan)["status"] == "done"
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(minutes=31)
+
+    monkeypatch.setattr(operator_tools, "datetime", Later)
+    assert helper.shell_next({}) == {"kind": "scout", "profile_id": main}
+    assert target_of(service, main) == 50
+    assert helper.shell_next({}) is None
+
+
 def test_running_parser_is_cancelled_without_confirmation(app):
     service, sessions, _ = app
     main, _ = accounts(service)

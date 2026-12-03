@@ -16,9 +16,9 @@ import { toast } from '../lib/toast';
 
 const SUGGESTIONS = [
   'Покажи новых артистов из базы',
-  'Кто ждёт ответа в iMessage?',
-  'Какие кампании сейчас активны?',
-  'Что происходит с парсером?',
+  'Найди диалоги без ответа в iMessage',
+  'Покажи активные кампании',
+  'Запланируй парсинг 50 артистов через час',
 ];
 
 function folderName(path: string) {
@@ -282,8 +282,8 @@ export function Assistant({ visible }: { visible: boolean }) {
           <div className="assistant-feed">
             {!data.items.length && !data.running && !pendingActions.length && (
               <div className="assistant-empty">
-                <h2 className="assistant-empty-title">Что делаем сегодня?</h2>
-                <p>Спросите про артистов, переписки или состояние кампаний.</p>
+                <h2 className="assistant-empty-title">Персональный ИИ-агент</h2>
+
                 <div className="assistant-suggestions">
                   {SUGGESTIONS.map(item => (
                     <button key={item} type="button" onClick={() => {

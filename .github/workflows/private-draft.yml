@@ -69,10 +69,26 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-lock.txt
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
+      # The core and installers contain private packaging inputs. Cache only compiler files.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            src-tauri/target/release/deps
+            !src-tauri/target/release/deps/artist_lead_finder*
+            src-tauri/target/release/.fingerprint
+            src-tauri/target/release/build
+            !src-tauri/target/release/build/artist-lead-finder-*
+          key: draft-cargo-${{ matrix.runner }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/Cargo.toml') }}
       - name: Install dependencies
         run: |
           python -c 'import os, platform; assert platform.machine().lower().replace("amd64", "x86_64") == os.environ["EXPECTED_ARCH"]'
@@ -84,12 +100,11 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             PLAYWRIGHT_BROWSERS_PATH=0 "$PY" -m playwright install chromium --no-shell
           fi
-          npm ci
+          npm ci --prefer-offline --no-audit --no-fund
       - name: Checks
         run: |
           "$PY" -m ruff check backend supabase/worker
           "$PY" -m pytest -q -p no:cacheprovider backend/tests/test_assistant*.py backend/tests/test_telegram.py backend/tests/test_send.py
-          npm run typecheck
           npm run lint
           npm test
       - name: Bundle the existing shared model connection

@@ -2,35 +2,37 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SmilePlus } from 'lucide-react';
-import { emojiGroups } from './emojiSet';
+import sprite from '../../assets/emoji.svg';
+import { emojiColumns, emojiGroups } from './emojiSet';
 
-// Apple images of the picker set, so the emoji look the same on Windows and macOS.
-const files = import.meta.glob<string>('../../assets/emoji/*.png', {
-  eager: true,
-  import: 'default',
-  query: '?url',
-});
-const images = new Map(
-  Object.entries(files).map(([path, url]) => [path.slice(path.lastIndexOf('/') + 1, -4), url]),
-);
-
-/** File key of an emoji: its code points without the FE0F variation selector. */
-const emojiKey = (emoji: string) =>
-  [...emoji]
-    .map(char => char.codePointAt(0)!.toString(16))
-    .filter(code => code !== 'fe0f')
-    .join('-');
+const emojiKey = (emoji: string) => emoji.replaceAll('\uFE0F', '');
+const items = emojiGroups.flatMap(group => group.items);
+const positions = new Map(items.map((emoji, index) => [emojiKey(emoji), index]));
+const rows = Math.ceil(items.length / emojiColumns);
 
 /** The Apple image of an emoji from the set; any other emoji as text. */
 export function Emoji({ emoji, size = 14 }: { emoji: string; size?: number }) {
-  const url = images.get(emojiKey(emoji));
-  if (!url)
+  const index = positions.get(emojiKey(emoji));
+  if (index === undefined)
     return (
       <span className="emoji" style={{ fontSize: size }}>
         {emoji}
       </span>
     );
-  return <img className="emoji" src={url} alt={emoji} width={size} height={size} draggable={false} />;
+  return (
+    <span
+      className="emoji-image"
+      role="img"
+      aria-label={emoji}
+      style={{
+        width: size,
+        height: size,
+        backgroundImage: `url(${sprite})`,
+        backgroundSize: `${emojiColumns * size}px ${rows * size}px`,
+        backgroundPosition: `${-(index % emojiColumns) * size}px ${-Math.floor(index / emojiColumns) * size}px`,
+      }}
+    />
+  );
 }
 
 /** A button with the chosen emoji that opens the Apple emoji set; «Без эмодзи» clears it. */
