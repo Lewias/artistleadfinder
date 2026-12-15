@@ -442,7 +442,9 @@ class ChromiumRuntime:
             record = self.sessions.read(identifier)
         if record.get("external"):
             return self._open_external(identifier, record["external"])
-        self._ready(wait=20)
+        use_chrome = record.get("browser_channel") == "chrome"
+        if not use_chrome:
+            self._ready(wait=20)
         proxy = record.get("proxy")
         proxy_options = None
         if proxy_override:
@@ -454,9 +456,16 @@ class ChromiumRuntime:
             if proxy.get("username"):
                 proxy_options.update(username=proxy["username"], password=proxy["password"])
         try:
-            browser = self._engine().launch(headless=False, proxy=proxy_options)
+            browser = self._engine().launch(
+                headless=False, proxy=proxy_options, channel="chrome" if use_chrome else None
+            )
         except Exception:
             # Playwright errors can include credentials; never return them over RPC.
+            if use_chrome:
+                raise BrowserLaunchError(
+                    "Не удалось открыть Google Chrome. Проверьте установку Chrome "
+                    "и настройки прокси или выберите встроенный Chromium в настройках профиля."
+                ) from None
             raise BrowserLaunchError(
                 "Не удалось запустить Chromium с прокси. Проверьте тип, адрес и доступность прокси."
                 if proxy

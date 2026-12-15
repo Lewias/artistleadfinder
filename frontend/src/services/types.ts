@@ -326,6 +326,7 @@ export interface ExternalBrowserProfile {
 }
 export interface BrowserProfile {
   id: string;
+  browser_channel?: 'bundled' | 'chrome';
   name: string;
   cookie_count: number;
   proxy: BrowserProxy | null;

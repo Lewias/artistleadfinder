@@ -1,7 +1,12 @@
 import type { BrowserProfile, BrowserProxy, ExternalBrowserProvider } from '../services/types';
 import { parseProxyInput, type ProxyForm } from './proxyInput';
 
-export type ProfileForm = { name: string; proxy: ProxyForm; proxyInput: string };
+export type ProfileForm = {
+  name: string;
+  channel: NonNullable<BrowserProfile['browser_channel']>;
+  proxy: ProxyForm;
+  proxyInput: string;
+};
 export const externalBrowserLabels: Record<ExternalBrowserProvider, string> = {
   nst: 'NSTbrowser',
   dolphin: 'Dolphin Anty',
@@ -15,9 +20,15 @@ const emptyProxy = (): ProxyForm => ({
   password: '',
   hasPassword: false,
 });
-export const emptyForm = (): ProfileForm => ({ name: '', proxy: emptyProxy(), proxyInput: '' });
+export const emptyForm = (): ProfileForm => ({
+  name: '',
+  channel: 'bundled',
+  proxy: emptyProxy(),
+  proxyInput: '',
+});
 export const fromProfile = (profile: BrowserProfile): ProfileForm => ({
   name: profile.name,
+  channel: profile.browser_channel ?? 'bundled',
   proxy: profile.proxy
     ? {
         scheme: profile.proxy.scheme,

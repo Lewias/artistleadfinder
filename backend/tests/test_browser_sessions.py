@@ -6,6 +6,27 @@ import pytest
 
 from artist_lead_finder import browser_sessions
 from artist_lead_finder.browser_sessions import BrowserSessions, parse_cookies, validate_proxy
+from artist_lead_finder.errors import UserError
+
+
+def test_browser_channel_is_per_profile_and_survives_updates(tmp_path, monkeypatch):
+    monkeypatch.setattr(browser_sessions, "protect", lambda data, decrypt=False: data)
+    store = BrowserSessions(tmp_path)
+    first = store.call("browser.create", {"name": "A", "browser_channel": "chrome"})
+    second = store.call("browser.create", {"name": "B"})
+    assert first["browser_channel"] == "chrome"
+    assert "browser_channel" not in second
+    cookie = dict(domain=".instagram.com", name="sessionid", value="fixture")
+    store.call("browser.save_internal", {"id": first["id"], "cookies": [cookie]})
+    params = {"id": first["id"], "name": "A"}
+    store.call("browser.update", params)
+    assert BrowserSessions(tmp_path).call("browser.list", {})[0]["browser_channel"] == "chrome"
+    with pytest.raises(UserError):
+        store.call("browser.update", {**params, "browser_channel": "unexpected"})
+    assert store.read(first["id"])["browser_channel"] == "chrome"
+    updated = store.call("browser.update", {**params, "browser_channel": "bundled"})
+    assert "browser_channel" not in updated
+    assert store.read(first["id"])["cookies"][0]["value"] == "fixture"
 
 
 def test_cookie_formats_filter_domains_expiry_and_secrets():

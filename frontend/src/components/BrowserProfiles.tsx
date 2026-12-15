@@ -208,11 +208,11 @@ export function BrowserProfiles() {
           name,
           ...(editedExternal
             ? { external_connection: { port: Number(externalPort), token: externalToken.trim() } }
-            : { proxy: getProxy(form) }),
+            : { proxy: getProxy(form), browser_channel: form.channel }),
         });
         setMessage('Настройки профиля сохранены.');
       } else {
-        await api.browser('create', { name, proxy: getProxy(form) });
+        await api.browser('create', { name, proxy: getProxy(form), browser_channel: form.channel });
         setMessage('Профиль создан. Откройте окно, чтобы войти в Instagram, или импортируйте cookies.');
       }
       setDialog(null);
@@ -331,6 +331,7 @@ export function BrowserProfiles() {
                 <h3>{profile.name}</h3>
                 <div className="account-meta">
                   <Globe2 size={13} />
+                  {profile.browser_channel === 'chrome' && <span>Chrome</span>}
                   <span>
                     {profile.external
                       ? externalBrowserLabels[profile.external.provider]
@@ -446,7 +447,7 @@ export function BrowserProfiles() {
                         }}
                       >
                         <Pencil size={15} />{' '}
-                        {profile.external ? 'Настройки подключения…' : 'Название и прокси…'}
+                        {profile.external ? 'Настройки подключения…' : 'Настройки профиля…'}
                       </button>
                       <button
                         type="button"
@@ -508,6 +509,24 @@ export function BrowserProfiles() {
                 onChange={event => setForm({ ...form, name: event.target.value })}
               />
             </label>
+            {!editedExternal && (
+              <label>
+                Браузер профиля
+                <select
+                  value={form.channel}
+                  disabled={busy === 'form'}
+                  onChange={event =>
+                    setForm({ ...form, channel: event.target.value as ProfileForm['channel'] })
+                  }
+                >
+                  <option value="bundled">Встроенный Chromium</option>
+                  <option value="chrome">Google Chrome (установленный)</option>
+                </select>
+                {form.channel === 'chrome' && (
+                  <span className="helper">Chrome откроется отдельно от вашего личного профиля.</span>
+                )}
+              </label>
+            )}
             {editedExternal ? (
               <>
                 <label>
@@ -550,7 +569,7 @@ export function BrowserProfiles() {
               {editedExternal
                 ? `Прокси и сессия этого профиля управляются в ${externalBrowserLabels[editedExternal.provider]}.`
                 : dialog.kind === 'edit'
-                  ? 'Для смены прокси сначала закройте окно этого профиля.'
+                  ? 'Перед сменой браузера или прокси закройте окно этого профиля.'
                   : 'Создаётся пустая сессия: войдите вручную после открытия окна или импортируйте cookies. Поддерживаются HTTP и SOCKS5 с логином и паролем.'}
             </p>
             <div className="actions">

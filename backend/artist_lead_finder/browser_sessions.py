@@ -93,6 +93,12 @@ def validate_name(value: object) -> str:
     return name
 
 
+def validate_browser_channel(value: object) -> str:
+    if not isinstance(value, str) or value not in ("bundled", "chrome"):
+        raise UserError("Выберите встроенный Chromium или установленный Google Chrome.")
+    return value
+
+
 def validate_proxy(value: object, previous: dict | None = None) -> dict | None:
     if value is None:
         return None
@@ -151,6 +157,8 @@ def public_profile(identifier: str, record: dict) -> dict:
     if external:
         result["cookie_count"] = record.get("external_session_count", 0)
         result["external"] = {key: external[key] for key in ("provider", "id", "port")}
+    elif record.get("browser_channel") == "chrome":
+        result["browser_channel"] = "chrome"
     return result
 
 
@@ -199,7 +207,8 @@ class BrowserSessions:
             name = validate_name(params["name"])
             proxy = validate_proxy(params.get("proxy"))
             identifier = uuid.uuid4().hex
-            record = dict(name=name, cookies=[], proxy=proxy)
+            channel = validate_browser_channel(params.get("browser_channel", "bundled"))
+            record = dict(name=name, cookies=[], proxy=proxy, browser_channel=channel)
             self.write(identifier, record)
             return public_profile(identifier, record)
         if method == "browser.import":
@@ -236,6 +245,8 @@ class BrowserSessions:
                     record["external"] = {**updated, "id": external["id"]}
             else:
                 record["proxy"] = validate_proxy(params.get("proxy"), record.get("proxy"))
+                if "browser_channel" in params:
+                    record["browser_channel"] = validate_browser_channel(params["browser_channel"])
             self.write(identifier, record)
             return public_profile(identifier, record)
         if method == "browser.import_cookies":
